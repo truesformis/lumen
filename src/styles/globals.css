@@ -460,6 +460,26 @@ html.browser-preview .lumen-panel {
   opacity: 0.95;
 }
 
+/* Application rows carry a compact "App" badge so they read differently
+   from file extensions and document excerpts. */
+.result-item[data-kind="application"] .result-meta {
+  padding: 3px 6px;
+  border: 1px solid var(--separator);
+  border-radius: 999px;
+  background: var(--control-bg);
+  letter-spacing: 0.06em;
+  opacity: 0.9;
+}
+
+.result-item[data-kind="application"][data-selected="true"] .result-meta {
+  border-color: color-mix(in srgb, var(--accent) 38%, transparent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.result-item[data-kind="application"] .result-subtitle {
+  color: var(--text-tertiary);
+}
+
 /* ------------------------------------------------------------------ */
 /*  Result icons (drawn in-house, no proprietary assets)               */
 /* ------------------------------------------------------------------ */

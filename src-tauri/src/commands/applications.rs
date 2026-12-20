@@ -1,5 +1,7 @@
-//! Application actions: open, open as administrator, open file location.
+//! Application actions: open (native process/packaged/protocol launch),
+//! open as administrator, open file location.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -23,42 +25,41 @@ fn fail(message: impl Into<String>) -> ActionOutcome {
     }
 }
 
+/// Launch the selected application off the main thread. The command returns
+/// only after the launch attempt, so the UI gets a useful error when a target
+/// is missing or activation fails, while typing and results stay responsive.
 #[tauri::command]
-pub fn open_app(
+pub async fn open_app(
     app_id: i64,
     as_admin: bool,
     db: State<'_, Arc<Database>>,
-) -> ActionOutcome {
+) -> Result<ActionOutcome, String> {
+    let db = db.inner().clone();
     let app = {
         let conn = db.reader();
         repository::app_by_id(&conn, app_id)
     };
     let Some(app) = app else {
-        return fail("That application is no longer in the catalog.");
+        return Ok(fail("That application is no longer in the catalog."));
     };
     if as_admin && !app.can_elevate {
-        return fail("This application cannot be elevated safely.");
+        return Ok(fail("This application cannot be elevated safely."));
     }
 
-    let result = if as_admin {
-        system::open_executable(&app.target_path, &app.arguments, app.working_dir.as_deref(), true)
-    } else if let Some(shortcut) = app
-        .shortcut_path
-        .as_deref()
-        .filter(|p| std::path::Path::new(p).is_file())
-    {
-        system::open_shortcut(shortcut, app.working_dir.as_deref())
-    } else if app.target_path.to_lowercase().ends_with(".exe")
-        || app.target_path.to_lowercase().ends_with(".com")
-        || app.target_path.to_lowercase().ends_with(".bat")
-        || app.target_path.to_lowercase().ends_with(".cmd")
-    {
-        system::open_executable(&app.target_path, &app.arguments, app.working_dir.as_deref(), false)
-    } else {
-        system::shell_open(&app.target_path)
-    };
+    let launch_app = app.clone();
+    let launch_result = tauri::async_runtime::spawn_blocking(move || {
+        system::launch_application(
+            &launch_app.launch_kind,
+            &launch_app.target_path,
+            &launch_app.arguments,
+            launch_app.working_dir.as_deref(),
+            as_admin,
+        )
+    })
+    .await
+    .map_err(|e| format!("launch task failed: {e}"))?;
 
-    match result {
+    match launch_result {
         Ok(()) => {
             let conn = db.writer();
             let _ = repository::record_usage(
@@ -68,12 +69,16 @@ pub fn open_app(
                 &app.name,
                 &app.target_path,
             );
-            ActionOutcome {
+            Ok(ActionOutcome {
                 ok: true,
                 message: None,
-            }
+            })
         }
-        Err(_) => fail(format!("Could not open “{}”.", app.name)),
+        Err(error) => Ok(fail(format!(
+            "Could not open “{}”. {}",
+            app.name,
+            error.trim()
+        ))),
     }
 }
 
@@ -89,11 +94,24 @@ pub fn open_app_location(app_id: i64, db: State<'_, Arc<Database>>) -> ActionOut
     let location = app
         .shortcut_path
         .clone()
-        .filter(|p| std::path::Path::new(p).exists())
-        .unwrap_or(app.target_path.clone());
-    if !std::path::Path::new(&location).exists() {
+        .filter(|p| Path::new(p).exists())
+        .or_else(|| {
+            if Path::new(&app.target_path).exists() {
+                Some(app.target_path.clone())
+            } else {
+                None
+            }
+        })
+        .or_else(|| {
+            if !app.install_location.is_empty() && Path::new(&app.install_location).exists() {
+                Some(app.install_location.clone())
+            } else {
+                None
+            }
+        });
+    let Some(location) = location else {
         return fail("This application has no file location on disk.");
-    }
+    };
     match system::reveal_in_explorer(&location) {
         Ok(()) => ActionOutcome {
             ok: true,

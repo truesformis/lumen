@@ -131,11 +131,13 @@ pub fn rebuild_index(
     }
     manager.reload_roots_cache();
     manager.exclusions_changed();
+    manager.refresh_apps();
     Ok(())
 }
 
 #[tauri::command]
 pub fn reindex_now(manager: State<'_, Arc<IndexManager>>) {
+    manager.refresh_apps();
     manager.reindex_all();
 }
 

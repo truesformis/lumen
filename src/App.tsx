@@ -32,6 +32,7 @@ import {
   bootstrapLumen,
   hideWindow,
   isTauriRuntime,
+  listenToAppsUpdated,
   listenToIndexStatus,
   listenToLumenEvent,
   openResult,
@@ -399,17 +400,22 @@ export default function App() {
         const offStatus = await listenToIndexStatus((status) => {
           setIndexStatus(status);
         });
+        const offApps = await listenToAppsUpdated(() => {
+          setRefreshKey((key) => key + 1);
+        });
 
         if (disposed) {
           offOpened();
           offDismiss();
           offStatus();
+          offApps();
           return;
         }
         cleanup = () => {
           offOpened();
           offDismiss();
           offStatus();
+          offApps();
         };
 
         const boot = await bootstrapLumen();

@@ -58,6 +58,13 @@ fn app_record(name: &str, target: &str) -> AppRecord {
         arguments: String::new(),
         working_dir: None,
         source: "Test".into(),
+        discovery_source: "test".into(),
+        publisher: String::new(),
+        install_location: String::new(),
+        app_identifier: String::new(),
+        launch_kind: "executable".into(),
+        aliases: Vec::new(),
+        icon_source: target.into(),
         icon_png: None,
         can_elevate: true,
     }

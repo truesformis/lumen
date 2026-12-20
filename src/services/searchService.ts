@@ -12,7 +12,7 @@ import type {
 const SECTION_TITLES: Record<ResultKind, string> = {
   application: "Applications",
   file: "Files",
-  folder: "Folders",
+  folder: "Files",
   web: "Web Searches",
 };
 
@@ -102,9 +102,9 @@ export function buildResponse(
   const sections: ResultSection[] = [];
   let index = 0;
 
-  // Files that matched by name stay in "Files"; files found through their
-  // contents get their own section after them so filename hits keep priority
-  // and the two kinds of match stay visually distinct.
+  // Three local sections: Applications, Files (files matched by name and
+  // folders) and In Documents (body matches). Applications stay visually and
+  // structurally separate from files even when both match the query.
   const fileResults = localResults.filter((item) => item.kind === "file");
   const localGroups: Array<{
     id: string;
@@ -122,19 +122,15 @@ export function buildResponse(
       id: "file",
       kind: "file",
       title: SECTION_TITLES.file,
-      items: fileResults.filter((item) => !item.contentMatch),
+      items: localResults.filter(
+        (item) => item.kind === "folder" || (item.kind === "file" && !item.contentMatch),
+      ),
     },
     {
       id: "content",
       kind: "file",
       title: CONTENT_SECTION_TITLE,
       items: fileResults.filter((item) => item.contentMatch),
-    },
-    {
-      id: "folder",
-      kind: "folder",
-      title: SECTION_TITLES.folder,
-      items: localResults.filter((item) => item.kind === "folder"),
     },
   ];
   for (const group of localGroups) {

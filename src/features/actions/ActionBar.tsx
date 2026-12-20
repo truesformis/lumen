@@ -31,13 +31,18 @@ export const ActionBar = memo(function ActionBar({
   onAction,
 }: ActionBarProps) {
   const isApp = result.kind === "application";
+  // Packaged apps and protocol handlers have no file on disk, so the reveal
+  // action is hidden unless the backend supplied a real path.
+  const canRevealApp = Boolean(result.realPath);
   const buttons: ActionButton[] = isApp
     ? [
         { id: "open", label: "Open", title: "Open (Enter)" },
         ...(result.canElevate
           ? [{ id: "admin" as const, label: "Run as admin", title: "Open as administrator" }]
           : []),
-        { id: "reveal", label: "Show in folder", title: "Open file location" },
+        ...(canRevealApp
+          ? [{ id: "reveal" as const, label: "Show in folder", title: "Open file location" }]
+          : []),
       ]
     : [
         { id: "open", label: "Open", title: "Open (Enter)" },

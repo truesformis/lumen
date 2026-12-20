@@ -15,6 +15,11 @@ const WORD_PREFIX: f64 = 720.0;
 const CONTAINS: f64 = 560.0;
 const PATH_CONTAINS: f64 = 250.0;
 const FUZZY_MAX: f64 = 430.0;
+/// Application alias matches rank below every direct name tier (partial name
+/// match starts at CONTAINS = 560) and above publisher-only matches.
+const APP_ALIAS_TIER: f64 = 530.0;
+/// Publisher-only matches use the same bounded scaling as an alias match.
+const APP_PUBLISHER_TIER: f64 = 380.0;
 
 pub fn now_secs() -> i64 {
     std::time::SystemTime::now()
@@ -219,6 +224,181 @@ pub fn score(input: &ScoreInput<'_>, parsed: &ParsedQuery, now: i64) -> Option<f
         total += modified_boost(input.modified, now);
     }
     // Tiny tie-breaker preferring shorter names.
+    total -= name.len() as f64 * 0.01;
+    Some(total)
+}
+
+pub struct AppScoreInput<'a> {
+    pub name: &'a str,
+    pub aliases: &'a [String],
+    pub publisher: &'a str,
+    pub usage_count: i64,
+    pub last_used: i64,
+}
+
+fn normalized_phrase(text: &str) -> String {
+    super::aliases::normalize_phrase(text)
+}
+
+fn alias_match_score(
+    name_clean: &str,
+    name_words: &[&str],
+    aliases: &[String],
+    targets: &[&str],
+    terms: &[String],
+    phrase_norm: &str,
+) -> Option<f64> {
+    let mut best: Option<f64> = None;
+    let name_norm = normalized_phrase(name_clean);
+
+    // Static table aliases (query phrase -> canonical application name).
+    for target in targets {
+        let target_norm = normalized_phrase(target);
+        let target_words: Vec<&str> = target
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .collect();
+        let score = if name_norm == target_norm {
+            APP_ALIAS_TIER
+        } else if name_norm.starts_with(&target_norm) || target_norm.starts_with(&name_norm) {
+            APP_ALIAS_TIER - 20.0
+        } else if !target_words.is_empty()
+            && target_words.iter().all(|w| name_words.contains(w))
+        {
+            APP_ALIAS_TIER - 45.0
+        } else {
+            0.0
+        };
+        if score > 0.0 {
+            best = Some(best.map_or(score, |b: f64| b.max(score)));
+        }
+    }
+
+    // Per-app stored aliases (localized names, registry names, abbreviations).
+    for alias in aliases {
+        let alias_norm = super::aliases::normalize_phrase(alias);
+        if alias_norm.is_empty() {
+            continue;
+        }
+        let alias_words: Vec<&str> = alias_norm.split(' ').collect();
+        let score = if alias_norm == phrase_norm {
+            Some(APP_ALIAS_TIER)
+        } else if phrase_norm.chars().count() >= 3 && alias_norm.starts_with(phrase_norm) {
+            Some(APP_ALIAS_TIER - 25.0)
+        } else {
+            let mut total = 0.0;
+            let mut all_match = true;
+            for term in terms {
+                if let Some(value) = term_match(term, &alias_norm, &alias_words, false) {
+                    total += value;
+                } else {
+                    all_match = false;
+                    break;
+                }
+            }
+            if all_match && !terms.is_empty() {
+                let average = total / terms.len() as f64;
+                Some((average / EXACT * APP_ALIAS_TIER).min(APP_ALIAS_TIER - 15.0))
+            } else {
+                None
+            }
+        };
+        if let Some(score) = score {
+            best = Some(best.map_or(score, |b: f64| b.max(score)));
+        }
+    }
+    best
+}
+
+/// Application ranking: direct name exact > prefix > word/token > partial >
+/// alias > publisher. Alias and publisher matches are bounded below direct
+/// partial name matches while keeping the existing usage and base bonuses.
+pub fn score_app(input: &AppScoreInput<'_>, parsed: &ParsedQuery, now: i64) -> Option<f64> {
+    let name = input.name.to_lowercase();
+    let name_clean = name.strip_suffix(".exe").unwrap_or(&name).to_string();
+    let name_words: Vec<&str> = name_clean
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let phrase = parsed.terms.join(" ");
+    let phrase_norm = normalized_phrase(&phrase);
+    let mut total = APP_BASE;
+
+    if parsed.terms.is_empty() {
+        total += 100.0;
+    } else {
+        // Direct matches against the application name use the same tier
+        // functions as files, so exact/prefix/word/partial/fuzzy order holds.
+        let direct_phrase = if parsed.terms.len() > 1 {
+            term_match(&phrase, &name_clean, &name_words, false)
+        } else {
+            None
+        };
+        let mut direct_total = 0.0;
+        let mut direct_all = true;
+        for term in &parsed.terms {
+            if let Some(value) = term_match(term, &name_clean, &name_words, true) {
+                direct_total += value;
+            } else {
+                direct_all = false;
+                break;
+            }
+        }
+        let direct = if direct_all {
+            let mut value = direct_total / parsed.terms.len() as f64;
+            if let Some(bonus) = direct_phrase {
+                value += bonus * 0.35;
+            }
+            Some(value)
+        } else {
+            None
+        };
+
+        let targets = super::aliases::static_alias_targets(&phrase);
+        let alias = alias_match_score(
+            &name_clean,
+            &name_words,
+            input.aliases,
+            &targets,
+            &parsed.terms,
+            &phrase_norm,
+        );
+
+        let publisher_score = {
+            let publisher_norm = normalized_phrase(input.publisher);
+            if publisher_norm.is_empty() {
+                None
+            } else {
+                let publisher_words: Vec<&str> = publisher_norm.split(' ').collect();
+                let mut value_total = 0.0;
+                let mut all_match = true;
+                for term in &parsed.terms {
+                    if let Some(value) = term_match(term, &publisher_norm, &publisher_words, true) {
+                        value_total += value;
+                    } else {
+                        all_match = false;
+                        break;
+                    }
+                }
+                if all_match {
+                    let average = value_total / parsed.terms.len() as f64;
+                    Some((average / EXACT * APP_PUBLISHER_TIER).min(APP_PUBLISHER_TIER))
+                } else {
+                    None
+                }
+            }
+        };
+
+        let best = [direct, alias, publisher_score]
+            .into_iter()
+            .flatten()
+            .fold(None, |acc: Option<f64>, value| {
+                Some(acc.map_or(value, |best: f64| best.max(value)))
+            })?;
+        total += best;
+    }
+
+    total += usage_boost(input.usage_count, input.last_used, now);
     total -= name.len() as f64 * 0.01;
     Some(total)
 }

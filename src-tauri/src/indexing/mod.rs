@@ -1,7 +1,7 @@
 //! Background indexing coordinator. One worker thread owns scans, the
 //! filesystem watcher and the app catalog refresh; searches never wait on it.
 
-pub mod application_indexer;
+pub mod applications;
 pub mod content;
 pub mod file_indexer;
 pub mod scanner;
@@ -24,6 +24,7 @@ use crate::database::Database;
 
 pub const EVENT_INDEX_STATUS: &str = "lumen://index-status";
 const LIVE_DEBOUNCE: Duration = Duration::from_millis(450);
+const APP_REFRESH_INTERVAL: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -117,6 +118,10 @@ impl IndexManager {
         let (content_tx, content_rx) = mpsc::channel::<content::ContentMsg>();
         content::spawn(db.clone(), cancel.clone(), content_rx);
 
+        // Icons are extracted on their own worker so slow shell lookups never
+        // delay discovery, indexing or search.
+        let icon_worker = applications::IconWorker::start(app.clone(), db.clone());
+
         let worker = Worker {
             app,
             db,
@@ -126,6 +131,7 @@ impl IndexManager {
             exclusions,
             roots_map: HashMap::new(),
             content_tx,
+            icon_worker,
         };
         std::thread::Builder::new()
             .name("lumen-indexer".into())
@@ -197,6 +203,7 @@ struct Worker {
     exclusions: Arc<RwLock<HashSet<String>>>,
     roots_map: HashMap<i64, PathBuf>,
     content_tx: Sender<content::ContentMsg>,
+    icon_worker: applications::IconWorker,
 }
 
 impl Worker {
@@ -278,8 +285,15 @@ impl Worker {
 
         let mut pending: Vec<PathBuf> = Vec::new();
         let mut last_event: Option<Instant> = None;
+        let mut last_app_refresh = Instant::now();
 
         loop {
+            // Periodic application refresh keeps the catalog current when apps
+            // are installed or removed while Lumen is running.
+            if last_app_refresh.elapsed() >= APP_REFRESH_INTERVAL {
+                last_app_refresh = Instant::now();
+                self.handle_command(WorkerMsg::RefreshApps, &mut watcher);
+            }
             let timeout = if pending.is_empty() {
                 Duration::from_millis(200)
             } else {
@@ -360,14 +374,25 @@ impl Worker {
         match msg {
             WorkerMsg::RefreshApps => {
                 let started = Instant::now();
-                match application_indexer::refresh_apps(&self.db) {
-                    Ok(count) => {
+                match applications::refresh_apps(&self.db) {
+                    Ok(report) => {
                         eprintln!(
-                            "lumen: application catalog refreshed: {count} apps in {} ms",
+                            "lumen: application catalog refreshed: {} apps ({} added, {} updated, {} removed, {} icons pending) in {} ms",
+                            report.total,
+                            report.inserted,
+                            report.updated,
+                            report.removed,
+                            report.icons_pending,
                             started.elapsed().as_millis()
                         );
+                        if report.icons_pending > 0 {
+                            self.icon_worker.scan();
+                        }
                         self.update_totals();
                         self.emit_status();
+                        // Results already on screen refresh their metadata and
+                        // show cached icons as soon as they are stored.
+                        let _ = self.app.emit(applications::EVENT_APPS_UPDATED, ());
                     }
                     Err(error) => {
                         eprintln!("lumen: app discovery failed: {error}");

@@ -174,72 +174,196 @@ pub struct AppRecord {
     pub shortcut_path: Option<String>,
     pub arguments: String,
     pub working_dir: Option<String>,
+    /// Human-readable primary discovery source shown in the UI.
     pub source: String,
+    /// Machine tokens for every discovery source that merged into this app.
+    pub discovery_source: String,
+    pub publisher: String,
+    pub install_location: String,
+    pub app_identifier: String,
+    /// `executable`, `packaged`, `protocol` (or legacy `shortcut`).
+    pub launch_kind: String,
+    /// Alternate or localized names used only for matching.
+    pub aliases: Vec<String>,
+    /// Windows shell location used once by the background icon worker.
+    pub icon_source: String,
     pub icon_png: Option<Vec<u8>>,
     pub can_elevate: bool,
 }
 
-pub fn sync_apps(conn: &mut Connection, apps: &[AppRecord]) -> Result<(), String> {
-    let existing: HashMap<String, (Option<Vec<u8>>, String)> = {
-        let mut stmt = conn
-            .prepare("SELECT app_key, icon_png, shortcut_path FROM apps")
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    (r.get::<_, Option<Vec<u8>>>(1)?, r.get::<_, Option<String>>(2)?.unwrap_or_default()),
-                ))
-            })
-            .map_err(|e| e.to_string())?;
-        rows.filter_map(|r| r.ok()).collect()
-    };
+fn normalized_aliases(aliases: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for alias in aliases {
+        let clean = alias.split_whitespace().collect::<Vec<_>>().join(" ");
+        let key = clean.to_lowercase();
+        if clean.is_empty() || !seen.insert(key) {
+            continue;
+        }
+        out.push(clean);
+        if out.len() >= 12 {
+            break;
+        }
+    }
+    out
+}
+
+fn parse_aliases(raw: &str) -> Vec<String> {
+    if raw.trim().is_empty() {
+        return Vec::new();
+    }
+    serde_json::from_str::<Vec<String>>(raw)
+        .map(|list| normalized_aliases(&list))
+        .unwrap_or_default()
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AppSyncReport {
+    pub total: usize,
+    pub inserted: usize,
+    pub updated: usize,
+    pub removed: usize,
+    pub icons_pending: usize,
+}
+
+/// Reconcile the discovered catalog with the stored one. Rows are keyed by
+/// the stable identity `app_key`, so ids and usage history survive metadata
+/// updates. Icons are cached by `icon_source` and only extracted when the
+/// source is new or changed.
+pub fn sync_apps(conn: &mut Connection, apps: &[AppRecord]) -> Result<AppSyncReport, String> {
+    let existing: HashMap<String, AppRow> = load_apps(conn)
+        .into_iter()
+        .map(|row| (row.app_key.clone(), row))
+        .collect();
     let now = now_secs();
     let tx = conn.transaction().map_err(|e| e.to_string())?;
-    let mut seen = HashSet::new();
+    let mut seen: HashSet<String> = HashSet::with_capacity(apps.len());
+    let mut report = AppSyncReport {
+        total: apps.len(),
+        ..Default::default()
+    };
     for app in apps {
         seen.insert(app.app_key.clone());
-        let icon = match &app.icon_png {
-            Some(blob) if !blob.is_empty() => Some(blob.clone()),
-            _ => existing.get(&app.app_key).and_then(|(blob, _)| blob.clone()),
+        let old = existing.get(&app.app_key);
+        let (icon_png, icon_checked_at) = match old {
+            _ if app.icon_png.as_ref().map_or(false, |blob| !blob.is_empty()) => {
+                (app.icon_png.clone(), now)
+            }
+            Some(old) if old.icon_source == app.icon_source => {
+                (old.icon_png.clone(), old.icon_checked_at)
+            }
+            _ => (None, 0),
         };
-        tx.execute(
-            "INSERT INTO apps(app_key, name, name_lower, target_path, shortcut_path, arguments,
-                              working_dir, source, icon_png, can_elevate, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-             ON CONFLICT(app_key) DO UPDATE SET
-               name = excluded.name, name_lower = excluded.name_lower,
-               target_path = excluded.target_path, shortcut_path = excluded.shortcut_path,
-               arguments = excluded.arguments, working_dir = excluded.working_dir,
-               source = excluded.source, icon_png = excluded.icon_png,
-               can_elevate = excluded.can_elevate, updated_at = excluded.updated_at",
-            params![
-                app.app_key,
-                app.name,
-                app.name.to_lowercase(),
-                app.target_path,
-                app.shortcut_path,
-                app.arguments,
-                app.working_dir,
-                app.source,
-                icon,
-                app.can_elevate as i64,
-                now
-            ],
-        )
-        .map_err(|e| format!("save app: {e}"))?;
+        if icon_checked_at == 0 {
+            report.icons_pending += 1;
+        }
+        let aliases = normalized_aliases(&app.aliases);
+        let aliases_json = serde_json::to_string(&aliases).map_err(|e| e.to_string())?;
+        match old {
+            None => {
+                tx.execute(
+                    "INSERT INTO apps(app_key, name, name_lower, target_path, shortcut_path, arguments,
+                                      working_dir, source, discovery_source, publisher, install_location,
+                                      app_identifier, launch_kind, aliases, icon_source, icon_png,
+                                      icon_checked_at, can_elevate, updated_at, last_discovered_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?19)",
+                    params![
+                        app.app_key,
+                        app.name,
+                        app.name.to_lowercase(),
+                        app.target_path,
+                        app.shortcut_path,
+                        app.arguments,
+                        app.working_dir,
+                        app.source,
+                        app.discovery_source,
+                        app.publisher,
+                        app.install_location,
+                        app.app_identifier,
+                        app.launch_kind,
+                        aliases_json,
+                        app.icon_source,
+                        icon_png,
+                        icon_checked_at,
+                        app.can_elevate as i64,
+                        now
+                    ],
+                )
+                .map_err(|e| format!("save app: {e}"))?;
+                report.inserted += 1;
+            }
+            Some(old) => {
+                let changed = old.name != app.name
+                    || old.target_path != app.target_path
+                    || old.shortcut_path != app.shortcut_path
+                    || old.arguments != app.arguments
+                    || old.working_dir != app.working_dir
+                    || old.source != app.source
+                    || old.discovery_source != app.discovery_source
+                    || old.publisher != app.publisher
+                    || old.install_location != app.install_location
+                    || old.app_identifier != app.app_identifier
+                    || old.launch_kind != app.launch_kind
+                    || old.aliases != aliases
+                    || old.icon_source != app.icon_source
+                    || old.icon_png != icon_png
+                    || old.icon_checked_at != icon_checked_at
+                    || old.can_elevate != app.can_elevate;
+                if changed {
+                    tx.execute(
+                        "UPDATE apps SET name=?1, name_lower=?2, target_path=?3, shortcut_path=?4,
+                            arguments=?5, working_dir=?6, source=?7, discovery_source=?8,
+                            publisher=?9, install_location=?10, app_identifier=?11, launch_kind=?12,
+                            aliases=?13, icon_source=?14, icon_png=?15, icon_checked_at=?16,
+                            can_elevate=?17, updated_at=?18, last_discovered_at=?18
+                         WHERE app_key=?19",
+                        params![
+                            app.name,
+                            app.name.to_lowercase(),
+                            app.target_path,
+                            app.shortcut_path,
+                            app.arguments,
+                            app.working_dir,
+                            app.source,
+                            app.discovery_source,
+                            app.publisher,
+                            app.install_location,
+                            app.app_identifier,
+                            app.launch_kind,
+                            aliases_json,
+                            app.icon_source,
+                            icon_png,
+                            icon_checked_at,
+                            app.can_elevate as i64,
+                            now,
+                            app.app_key
+                        ],
+                    )
+                    .map_err(|e| format!("save app: {e}"))?;
+                    report.updated += 1;
+                } else {
+                    // Unchanged metadata: refresh only the discovery timestamp.
+                    tx.execute(
+                        "UPDATE apps SET last_discovered_at = ?1 WHERE app_key = ?2",
+                        params![now, app.app_key],
+                    )
+                    .map_err(|e| format!("touch app: {e}"))?;
+                }
+            }
+        }
     }
     let stale: Vec<String> = existing
         .keys()
-        .filter(|k| !seen.contains(*k))
+        .filter(|key| !seen.contains(*key))
         .cloned()
         .collect();
     for key in stale {
         tx.execute("DELETE FROM apps WHERE app_key = ?1", params![key])
             .map_err(|e| e.to_string())?;
+        report.removed += 1;
     }
     tx.commit().map_err(|e| e.to_string())?;
-    Ok(())
+    Ok(report)
 }
 
 #[derive(Debug, Clone)]
@@ -251,57 +375,101 @@ pub struct AppRow {
     pub shortcut_path: Option<String>,
     pub arguments: String,
     pub working_dir: Option<String>,
-    pub can_elevate: bool,
+    pub source: String,
+    pub discovery_source: String,
+    pub publisher: String,
+    pub install_location: String,
+    pub app_identifier: String,
+    pub launch_kind: String,
+    pub aliases: Vec<String>,
+    pub icon_source: String,
     pub icon_png: Option<Vec<u8>>,
+    pub icon_checked_at: i64,
+    pub can_elevate: bool,
+    #[allow(dead_code)]
+    pub last_discovered_at: i64,
+}
+
+const APP_SELECT: &str = "SELECT id, app_key, name, target_path, shortcut_path, arguments, working_dir,
+    source, discovery_source, publisher, install_location, app_identifier, launch_kind, aliases,
+    icon_source, icon_png, icon_checked_at, can_elevate, last_discovered_at FROM apps";
+
+fn map_app_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<AppRow> {
+    let aliases_raw: String = r.get(13)?;
+    Ok(AppRow {
+        id: r.get(0)?,
+        app_key: r.get(1)?,
+        name: r.get(2)?,
+        target_path: r.get(3)?,
+        shortcut_path: r.get(4)?,
+        arguments: r.get::<_, Option<String>>(5)?.unwrap_or_default(),
+        working_dir: r.get(6)?,
+        source: r.get(7)?,
+        discovery_source: r.get(8)?,
+        publisher: r.get(9)?,
+        install_location: r.get(10)?,
+        app_identifier: r.get(11)?,
+        launch_kind: r.get(12)?,
+        aliases: parse_aliases(&aliases_raw),
+        icon_source: r.get(14)?,
+        icon_png: r.get(15)?,
+        icon_checked_at: r.get(16)?,
+        can_elevate: r.get::<_, i64>(17)? != 0,
+        last_discovered_at: r.get(18)?,
+    })
 }
 
 pub fn load_apps(conn: &Connection) -> Vec<AppRow> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, app_key, name, target_path, shortcut_path, arguments, working_dir,
-                    can_elevate, icon_png FROM apps ORDER BY name COLLATE NOCASE",
-        )
-        .unwrap();
-    let rows = stmt
-        .query_map([], |r| {
-            Ok(AppRow {
-                id: r.get(0)?,
-                app_key: r.get(1)?,
-                name: r.get(2)?,
-                target_path: r.get(3)?,
-                shortcut_path: r.get(4)?,
-                arguments: r.get::<_, Option<String>>(5)?.unwrap_or_default(),
-                working_dir: r.get(6)?,
-                can_elevate: r.get::<_, i64>(7)? != 0,
-                icon_png: r.get(8)?,
-            })
-        })
-        .unwrap();
+    let sql = format!("{APP_SELECT} ORDER BY name COLLATE NOCASE");
+    let Ok(mut stmt) = conn.prepare(&sql) else {
+        return Vec::new();
+    };
+    let Ok(rows) = stmt.query_map([], map_app_row) else {
+        return Vec::new();
+    };
     rows.filter_map(|r| r.ok()).collect()
 }
 
 pub fn app_by_id(conn: &Connection, id: i64) -> Option<AppRow> {
-    conn.query_row(
-        "SELECT id, app_key, name, target_path, shortcut_path, arguments, working_dir,
-                can_elevate, icon_png FROM apps WHERE id = ?1",
-        params![id],
-        |r| {
-            Ok(AppRow {
-                id: r.get(0)?,
-                app_key: r.get(1)?,
-                name: r.get(2)?,
-                target_path: r.get(3)?,
-                shortcut_path: r.get(4)?,
-                arguments: r.get::<_, Option<String>>(5)?.unwrap_or_default(),
-                working_dir: r.get(6)?,
-                can_elevate: r.get::<_, i64>(7)? != 0,
-                icon_png: r.get(8)?,
-            })
-        },
-    )
-    .optional()
-    .ok()
-    .flatten()
+    let sql = format!("{APP_SELECT} WHERE id = ?1");
+    conn.query_row(&sql, params![id], map_app_row)
+        .optional()
+        .ok()
+        .flatten()
+}
+
+/// Apps whose icon has never been attempted for the current icon source.
+pub fn pending_icon_apps(conn: &Connection) -> Vec<AppRow> {
+    let sql = format!("{APP_SELECT} WHERE icon_checked_at = 0 ORDER BY name COLLATE NOCASE");
+    let Ok(mut stmt) = conn.prepare(&sql) else {
+        return Vec::new();
+    };
+    let Ok(rows) = stmt.query_map([], map_app_row) else {
+        return Vec::new();
+    };
+    rows.filter_map(|r| r.ok()).collect()
+}
+
+/// Store extracted icons (or failures, as NULL) and mark them checked so a
+/// missing icon is not extracted again on every catalog refresh.
+pub fn save_app_icons(
+    conn: &mut Connection,
+    updates: &[(i64, Option<Vec<u8>>)],
+    checked_at: i64,
+) -> Result<(), String> {
+    if updates.is_empty() {
+        return Ok(());
+    }
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    for (id, icon) in updates {
+        tx.execute(
+            "UPDATE apps SET icon_png = ?1, icon_checked_at = ?2 WHERE id = ?3",
+            params![icon, checked_at, id],
+        )
+        .map_err(|e| format!("save app icon: {e}"))?;
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 #[derive(Debug, Clone)]

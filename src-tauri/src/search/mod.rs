@@ -1,5 +1,6 @@
 //! Search engine: query parsing, candidate retrieval and ranking.
 
+pub mod aliases;
 pub mod engine;
 pub mod query_parser;
 pub mod ranking;

@@ -6,6 +6,7 @@ import type { Bootstrap, OpenOutcome } from "../types";
 export const EVENT_OPENED = "lumen://opened";
 export const EVENT_DISMISS_REQUEST = "lumen://dismiss-request";
 export const EVENT_INDEX_STATUS = "lumen://index-status";
+export const EVENT_APPS_UPDATED = "lumen://apps-updated";
 
 /** True inside the Tauri WebView, false in a normal browser preview. */
 export function isTauriRuntime(): boolean {
@@ -59,4 +60,9 @@ export async function listenToIndexStatus(
   return listen<import("../types").IndexStatus>(EVENT_INDEX_STATUS, (event) =>
     handler(event.payload),
   );
+}
+
+/** Refresh visible results when app discovery or icon caching changes rows. */
+export async function listenToAppsUpdated(handler: () => void): Promise<UnlistenFn> {
+  return listen(EVENT_APPS_UPDATED, () => handler());
 }

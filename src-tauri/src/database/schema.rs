@@ -2,7 +2,7 @@
 
 use rusqlite::Connection;
 
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 pub const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -22,7 +22,16 @@ CREATE TABLE IF NOT EXISTS apps (
     source TEXT NOT NULL,
     icon_png BLOB,
     can_elevate INTEGER NOT NULL DEFAULT 0,
-    updated_at INTEGER NOT NULL
+    updated_at INTEGER NOT NULL,
+    discovery_source TEXT NOT NULL DEFAULT '',
+    publisher TEXT NOT NULL DEFAULT '',
+    install_location TEXT NOT NULL DEFAULT '',
+    app_identifier TEXT NOT NULL DEFAULT '',
+    launch_kind TEXT NOT NULL DEFAULT 'executable',
+    aliases TEXT NOT NULL DEFAULT '[]',
+    icon_source TEXT NOT NULL DEFAULT '',
+    icon_checked_at INTEGER NOT NULL DEFAULT 0,
+    last_discovered_at INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS roots (
@@ -180,6 +189,13 @@ pub fn init(conn: &Connection) -> rusqlite::Result<()> {
         )?;
     }
     conn.execute_batch(SCHEMA_SQL)?;
+    // Version 4 extends the application catalog additively. Existing rows and
+    // the file/content indexes are kept and the old catalog is backfilled so
+    // it stays usable until the background discovery replaces it.
+    let added_app_columns = ensure_app_columns(conn)?;
+    if added_app_columns || matches!(previous, Some(v) if v < 4) {
+        backfill_app_columns(conn)?;
+    }
     if rebuild_name_fts {
         conn.execute("INSERT INTO files_fts(files_fts) VALUES ('rebuild')", [])?;
     }
@@ -196,6 +212,76 @@ pub fn init(conn: &Connection) -> rusqlite::Result<()> {
         )?;
     }
     Ok(())
+}
+
+fn ensure_column(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+    definition: &str,
+) -> rusqlite::Result<bool> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let mut rows = stmt.query([])?;
+    let mut exists = false;
+    while let Some(row) = rows.next()? {
+        let name: String = row.get(1)?;
+        if name.eq_ignore_ascii_case(column) {
+            exists = true;
+            break;
+        }
+    }
+    drop(rows);
+    drop(stmt);
+    if !exists {
+        conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"))?;
+    }
+    Ok(!exists)
+}
+
+fn ensure_app_columns(conn: &Connection) -> rusqlite::Result<bool> {
+    let columns: &[(&str, &str)] = &[
+        ("discovery_source", "TEXT NOT NULL DEFAULT ''"),
+        ("publisher", "TEXT NOT NULL DEFAULT ''"),
+        ("install_location", "TEXT NOT NULL DEFAULT ''"),
+        ("app_identifier", "TEXT NOT NULL DEFAULT ''"),
+        ("launch_kind", "TEXT NOT NULL DEFAULT ''"),
+        ("aliases", "TEXT NOT NULL DEFAULT '[]'"),
+        ("icon_source", "TEXT NOT NULL DEFAULT ''"),
+        ("icon_checked_at", "INTEGER NOT NULL DEFAULT 0"),
+        ("last_discovered_at", "INTEGER NOT NULL DEFAULT 0"),
+    ];
+    let mut added = false;
+    for (column, definition) in columns {
+        added |= ensure_column(conn, "apps", column, definition)?;
+    }
+    Ok(added)
+}
+
+fn backfill_app_columns(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "UPDATE apps SET
+            discovery_source = CASE
+                WHEN discovery_source != '' THEN discovery_source
+                WHEN source LIKE 'Start Menu%' THEN 'start_menu'
+                WHEN app_key LIKE 'reg:%' THEN 'registry_app_paths'
+                WHEN source = 'Windows' THEN 'builtin'
+                ELSE 'legacy' END,
+            launch_kind = CASE
+                WHEN launch_kind != '' THEN launch_kind
+                WHEN lower(target_path) LIKE 'ms-%:%' THEN 'protocol'
+                WHEN shortcut_path IS NOT NULL AND shortcut_path != '' THEN 'shortcut'
+                ELSE 'executable' END,
+            app_identifier = CASE WHEN app_identifier = '' THEN app_key ELSE app_identifier END,
+            icon_source = CASE
+                WHEN icon_source = '' THEN COALESCE(NULLIF(shortcut_path, ''), target_path)
+                ELSE icon_source END,
+            icon_checked_at = CASE
+                WHEN icon_checked_at = 0 AND icon_png IS NOT NULL THEN updated_at
+                ELSE icon_checked_at END,
+            last_discovered_at = CASE
+                WHEN last_discovered_at = 0 THEN updated_at
+                ELSE last_discovered_at END;",
+    )
 }
 
 pub fn configure_connection(conn: &Connection) -> rusqlite::Result<()> {

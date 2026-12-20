@@ -10,6 +10,7 @@ interface ResultItemProps {
   result: DisplayResult;
   selected: boolean;
   highlightTerms: string[];
+  onSelect: (index: number) => void;
   onOpen: (result: DisplayResult) => void;
 }
 
@@ -38,8 +39,23 @@ export const ResultItem = memo(function ResultItem({
   result,
   selected,
   highlightTerms: terms,
+  onSelect,
   onOpen,
 }: ResultItemProps) {
+  const isApp = result.kind === "application";
+  const handleClick = () => {
+    if (isApp) {
+      // Single click selects an application; double click launches it.
+      onSelect(result.index);
+      return;
+    }
+    onOpen(result);
+  };
+  const handleDoubleClick = () => {
+    if (isApp) {
+      onOpen(result);
+    }
+  };
   const contentExcerpt =
     result.contentMatch && result.excerpt ? result.excerpt : null;
   return (
@@ -62,7 +78,8 @@ export const ResultItem = memo(function ResultItem({
         delay: Math.min(result.index, 6) * 0.014,
         ease: EASE_OUT,
       }}
-      onClick={() => onOpen(result)}
+      onClick={handleClick}
+      onDoubleClick={handleDoubleClick}
     >
       {selected && (
         <motion.span

@@ -105,6 +105,7 @@ export const SearchResults = memo(function SearchResults({
                   result={result}
                   selected={result.index === selectedIndex}
                   highlightTerms={highlightTerms}
+                  onSelect={onSelect}
                   onOpen={onOpen}
                 />
               ))}

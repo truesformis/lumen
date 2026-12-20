@@ -725,7 +725,7 @@ fn migration_from_version_two_keeps_index_and_schedules_backfill() {
                 r.get(0)
             })
             .unwrap();
-        assert_eq!(version, "3");
+        assert_eq!(version,         crate::database::schema::SCHEMA_VERSION.to_string());
         let content_rows: i64 = conn
             .query_row("SELECT COUNT(*) FROM file_content", [], |r| r.get(0))
             .unwrap();

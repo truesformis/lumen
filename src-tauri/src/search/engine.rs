@@ -7,7 +7,7 @@ use rusqlite::types::Value;
 use rusqlite::{params, params_from_iter, Connection};
 
 use super::query_parser::{folder_alias, parse, ParsedQuery, RecentKind};
-use super::ranking::{self, ScoreInput};
+use super::ranking::{self, AppScoreInput, ScoreInput};
 use super::SearchResultItem;
 use crate::database::repository::{self, AppRow, FileRow};
 use crate::database::Database;
@@ -52,14 +52,25 @@ fn timestamp_secs(ts: Option<i64>) -> i64 {
 }
 
 fn app_item(app: &AppRow, score: f64) -> (f64, SearchResultItem) {
-    let location = app
-        .shortcut_path
-        .clone()
-        .unwrap_or_else(|| app.target_path.clone());
-    let subtitle = match &app.shortcut_path {
-        Some(path) if path.to_lowercase().ends_with(".lnk") => "Application · Start Menu".to_string(),
-        Some(_) => "Application".to_string(),
-        None => "Application".to_string(),
+    // Only real file locations are exposed for reveal/open; packaged AUMIDs
+    // and protocol targets have no path on disk.
+    let location = app.shortcut_path.clone().or_else(|| {
+        if app.launch_kind != "packaged"
+            && app.launch_kind != "protocol"
+            && std::path::Path::new(&app.target_path).exists()
+        {
+            Some(app.target_path.clone())
+        } else {
+            None
+        }
+    });
+    let publisher = app.publisher.trim();
+    let source = app.source.trim();
+    let subtitle = match (publisher.is_empty(), source.is_empty()) {
+        (false, false) => format!("{publisher} · {source}"),
+        (false, true) => publisher.to_string(),
+        (true, false) => source.to_string(),
+        (true, true) => "Application".to_string(),
     };
     (
         score,
@@ -73,7 +84,7 @@ fn app_item(app: &AppRow, score: f64) -> (f64, SearchResultItem) {
             app_id: Some(app.id),
             app_icon: icon_data_url(&app.icon_png),
             can_elevate: app.can_elevate,
-            path: Some(location),
+            path: location,
             match_source: None,
             excerpt: None,
         },
@@ -487,13 +498,11 @@ pub fn search(db: &Database, raw_query: &str) -> Vec<SearchResultItem> {
             for app in &apps {
                 let key = format!("app:{}", app.app_key);
                 let (count, last_used) = usage.get(&key).copied().unwrap_or((0, 0));
-                if let Some(score) = ranking::score(
-                    &ScoreInput {
+                if let Some(score) = ranking::score_app(
+                    &AppScoreInput {
                         name: &app.name,
-                        is_dir: false,
-                        is_app: true,
-                        dir: app.target_path.rsplit_once('\\').map(|(d, _)| d).unwrap_or(""),
-                        modified: 0,
+                        aliases: &app.aliases,
+                        publisher: &app.publisher,
                         usage_count: count,
                         last_used,
                     },
@@ -632,13 +641,12 @@ pub fn search(db: &Database, raw_query: &str) -> Vec<SearchResultItem> {
     results.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
     results.truncate(MAX_LOCAL_RESULTS);
 
-    // Order by category for display: Applications, Files, Folders.
+    // Order by category for display: Applications, then files/folders.
     fn rank_kind(kind: &str) -> u8 {
         match kind {
             "application" => 0,
-            "file" => 1,
-            "folder" => 2,
-            _ => 3,
+            "file" | "folder" => 1,
+            _ => 2,
         }
     }
     results.sort_by(|a, b| {

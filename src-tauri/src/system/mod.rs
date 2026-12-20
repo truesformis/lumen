@@ -334,20 +334,6 @@ mod platform {
         }
     }
 
-    pub fn open_shortcut(path: &str, working_dir: Option<&str>) -> Result<(), String> {
-        shell_execute(None, path, None, working_dir)
-    }
-
-    pub fn open_executable(
-        exe: &str,
-        args: &str,
-        working_dir: Option<&str>,
-        as_admin: bool,
-    ) -> Result<(), String> {
-        let verb = if as_admin { Some("runas") } else { None };
-        shell_execute(verb, exe, Some(args), working_dir)
-    }
-
     /// Open Explorer with the item selected (or the folder itself).
     pub fn reveal_in_explorer(path: &str) -> Result<(), String> {
         use std::os::windows::process::CommandExt;
@@ -383,7 +369,7 @@ mod platform {
         }
     }
 
-    unsafe fn icon_to_png(hicon: *mut std::ffi::c_void) -> Option<Vec<u8>> {
+    pub(super) unsafe fn icon_to_png(hicon: *mut std::ffi::c_void) -> Option<Vec<u8>> {
         let mut icon_info: ICONINFO = zeroed();
         if GetIconInfo(hicon, &mut icon_info) == 0 {
             return None;
@@ -617,10 +603,25 @@ mod platform {
 }
 
 #[cfg(target_os = "windows")]
+mod app_support;
+
+#[cfg(target_os = "windows")]
+pub use app_support::{
+    expand_env_vars, extract_icon_from_source, file_company_name, launch_application,
+    read_shortcut, start_menu_dirs, ComGuard, StartMenuDir,
+};
+
+#[cfg(test)]
+pub use app_support::{
+    build_executable_command_line, validate_executable_target, validate_packaged_target,
+    validate_protocol_target,
+};
+
+#[cfg(target_os = "windows")]
 pub use platform::{
     activate, apply_rounded_region, client_insets, copy_file_to_clipboard, copy_text_to_clipboard,
     display_for_window, display_under_cursor, extract_icon_png, hide_from_taskbar,
-    lower_thread_priority, open_executable, open_shortcut, pick_folder_dialog,
+    lower_thread_priority, pick_folder_dialog,
     prefer_round_corners, recycle_path, reveal_in_explorer, shell_open, strip_native_caption,
     take_hbitmap_rgba,
 };
