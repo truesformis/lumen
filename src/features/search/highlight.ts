@@ -1,7 +1,9 @@
 /** Extract words that should be highlighted in result rows. */
 export function highlightTerms(query: string): string[] {
   const seen = new Set<string>();
-  for (const raw of query.trim().toLowerCase().split(/\s+/)) {
+  for (const token of query.trim().toLowerCase().split(/\s+/)) {
+    // Quoted phrases are highlighted word by word, without the quote marks.
+    const raw = token.replace(/"/g, "");
     if (!raw || raw.includes(":")) {
       continue;
     }
@@ -10,6 +12,10 @@ export function highlightTerms(query: string): string[] {
     }
   }
   return [...seen];
+}
+
+function isWordChar(ch: string | undefined): boolean {
+  return ch !== undefined && /[\p{L}\p{N}]/u.test(ch);
 }
 
 export interface TextSegment {
@@ -31,7 +37,15 @@ export function highlightSegments(text: string, terms: string[]): TextSegment[] 
       if (at === -1) {
         break;
       }
-      ranges.push([at, at + term.length]);
+      let end = at + term.length;
+      // A match at the start of a word covers the whole word, so prefix
+      // search in the body highlights "changes" when the query says "change".
+      if (!isWordChar(lower[at - 1])) {
+        while (end < lower.length && isWordChar(lower[end])) {
+          end += 1;
+        }
+      }
+      ranges.push([at, end]);
       from = at + Math.max(1, term.length);
     }
   }

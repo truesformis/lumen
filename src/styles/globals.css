@@ -548,6 +548,51 @@ html.browser-preview .lumen-panel {
   color: var(--text-primary);
 }
 
+/* Content matches: excerpt line with highlighted words and a quiet badge. */
+.result-item--content {
+  min-height: 64px;
+  padding-top: 7px;
+  padding-bottom: 7px;
+}
+
+.result-excerpt {
+  display: block;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 16px;
+  letter-spacing: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: color 140ms ease;
+}
+
+.result-excerpt .result-highlight {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.result-item[data-selected="true"] .result-excerpt {
+  color: var(--text-primary);
+}
+
+.result-match-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 15px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  line-height: 1;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
 .settings-button.is-active {
   background: var(--accent-soft);
   color: var(--accent);
@@ -1001,6 +1046,11 @@ html.browser-preview .lumen-panel {
 
 .results-region--compact .result-item {
   height: 44px;
+}
+
+.results-region--compact .result-item--content {
+  height: auto;
+  min-height: 56px;
 }
 
 .quicklook-panel {

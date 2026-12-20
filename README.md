@@ -11,10 +11,11 @@ Lumen opens from a global keyboard shortcut, searches installed applications and
 - **Acrylic transparency** — native Windows acrylic backdrop that follows the active theme.
 - **Application search** — discovers Start Menu shortcuts, registry App Paths and essential Windows tools, with real shell icons.
 - **File and folder indexing** — indexes Desktop, Documents, Downloads, Pictures, Music and Videos, plus folders you add.
-- **SQLite FTS5 search** — persistent SQLite index with an FTS5 trigram index on file names.
+- **SQLite FTS5 search** — persistent SQLite index with an FTS5 trigram index on file names and an FTS5 full-text index on document contents.
+- **Full-text content search** — finds words and phrases inside TXT, Markdown, LOG, CSV, JSON, XML, YAML, Word (`.docx`) and PDF documents. Content hits appear in their own **In Documents** section with a short excerpt, highlighted matching words and a `Content` badge, while filename matches stay first.
 - **Fuzzy matching** — tolerates typos and abbreviations (for example `notpad` finds Notepad).
 - **Intelligent ranking** — exact, prefix, partial and fuzzy matches, with usage frequency and recency boosts.
-- **Query filters** — `pdf biology`, `jpg island`, `type:image`, `ext:docx`, `folder:downloads`, `recent:apps`, `recent:files`, `recent:modified`.
+- **Query filters** — `pdf biology`, `jpg island`, `type:image`, `ext:docx`, `folder:downloads`, `recent:apps`, `recent:files`, `recent:modified`. Filters apply to filename and content matches alike.
 - **Quick Look previews** — press `Space` on a selected file or folder to preview it in place. Images, PDF first pages (with zoom), video thumbnails with duration and resolution, audio cards with tags and cover art, text files, Word documents (`.docx`) and folder contents are supported. Press `Esc` to return to the results and `Enter` to open the item normally. Other file types show a clear fallback card with Open and Show in folder.
 - **File management actions** — open, show in folder, copy path, copy file, rename and delete to the Recycle Bin (with confirmation). Applications can be opened, run as administrator and located on disk.
 - **Local usage history** — launch counts improve ranking and can be cleared in the settings panel.
@@ -78,29 +79,34 @@ React and TypeScript UI. `App.tsx` coordinates the search bar, grouped results, 
 
 - `lib.rs`, `window/`, `hotkeys/` — app bootstrap, frameless acrylic window, global `Alt+Space` shortcut and single-instance behaviour.
 - `commands/` — Tauri commands for search, indexing, applications, file actions and Quick Look previews.
-- `search/` — query parser, candidate retrieval, pure ranking module and fuzzy matching, kept separate from SQLite.
-- `database/` — SQLite schema, migrations and repository helpers.
-- `indexing/` — background index worker, directory scanner, filesystem watcher (`notify`, debounced), application discovery and icon extraction.
-- `quicklook/` — Quick Look preview builders for images, PDF, video, audio, text, DOCX and folders, with a bounded in-memory cache, request cancellation and Windows shell thumbnail extraction. Quick Look accepts only files and folders that are already in the index.
+- `search/` — query parser (terms, quoted phrases and filters), candidate retrieval from SQLite FTS5 for names and contents, excerpt generation, the pure ranking module and fuzzy matching, kept separate from SQLite.
+- `database/` — SQLite schema, migrations and repository helpers, including the content rows and FTS5 triggers.
+- `indexing/` — background index worker, directory scanner, filesystem watcher (`notify`, debounced), application discovery and icon extraction, plus the asynchronous content extraction worker (`indexing/content.rs`).
+- `quicklook/` — Quick Look preview builders for images, PDF, video, audio, text, DOCX and folders, with a bounded in-memory cache, request cancellation and Windows shell thumbnail extraction. Quick Look accepts only files and folders that are already in the index. Content extraction reuses its text decoder, DOCX paragraph parser and canonical-path root checks.
 - `system/` — Windows shell helpers: launching, clipboard, Recycle Bin, folder picker and icon extraction.
 
 ### Database
 
-SQLite in WAL mode with two connections (reader and writer). Tables: `meta`, `apps`, `roots`, `root_state`, `exclusions`, `files`, `files_fts` (FTS5 trigram on file names, kept in sync by triggers) and `usage`. The database is created at runtime and is not committed.
+SQLite in WAL mode with two connections (reader and writer). Tables: `meta`, `apps`, `roots`, `root_state`, `exclusions`, `files`, `files_fts` (FTS5 trigram on file names, kept in sync by triggers), `file_content` (bounded plain text per file id with status, size, modification time and character count), `content_fts` (FTS5 `unicode61` index over `file_content.body`, external content, kept in sync by triggers) and `usage`. A trigger on `files` deletes the matching `file_content` row whenever a file row is deleted, so the content index follows deletes, root removals and rebuilds. Schema version 3 adds the content tables additively: existing databases keep their files, index and usage history, and missing content is backfilled in the background after upgrade. The database is created at runtime and is not committed.
 
 ### Indexing
 
 The background worker scans only the configured roots (default: Desktop, Documents, Downloads, Pictures, Music, Videos) and skips system and build folders such as `Windows`, `Program Files`, `AppData`, `node_modules`, `.git` and `target`. Live changes are captured by the filesystem watcher. A background reconciliation at startup catches changes made while Lumen was closed. Scans run at below-normal priority and can be cancelled, re-run or rebuilt from the settings panel. Renames keep the database row and usage history; deletes remove the item from the index.
 
+Content extraction runs on its own worker thread (`indexing/content.rs`), never during a search and never on the UI thread. TXT, MD, LOG, CSV, JSON, XML and YAML are decoded as plain text; DOCX reads `word/document.xml` through the same parser as Quick Look; PDF text is extracted with the existing `hayro` interpreter (first 200 pages). Only files already in the index whose canonical path is inside a configured root are extracted. A document is skipped when its size and modification time match the stored content row, so unchanged files are not read again; renames and moves keep the content because rows are keyed by file id. Limits: plain text 8 MB, PDF 40 MB and 200 pages, DOCX XML 8 MB and 20,000 paragraphs, and 512K characters stored per document (longer text is truncated). Empty, encrypted, corrupt, oversized and unreadable documents store a status and are not retried until the file changes. There is no OCR, and unsupported formats keep filename-only search.
+
+### Full-text search
+
+Interactive search never opens document files: it queries SQLite only. Each word uses FTS5 prefix matching (`"climate"*`) and every word must match; quoted phrases (`"climate change"`) require the words next to each other, in order. Content candidates are ranked by BM25 with a small exact-phrase bonus plus usage and recency boosts, and only the best four are shown. Even the strongest content score stays below the weakest filename tier, so filename matches rank first, and a file that already matched by name is not repeated as a content hit. Excerpts come from the FTS5 `snippet()` around the best match, are collapsed to plain text and capped at 240 characters, so full documents never reach the frontend. Results from document contents appear in the **In Documents** section with a `Content` badge; Quick Look, keyboard navigation and themes work on them like on any other file result.
+
 ## Roadmap
 
 The following features are planned and are **not implemented yet**:
 
-- Full-text document search (search inside file contents).
 - Clipboard history.
 - Advanced actions.
 - Performance improvements.
 
 ## Project Status
 
-Milestone 3 is complete: Quick Look previews open with `Space` from the search results and work alongside application discovery, the persistent file and folder index, query filters, ranking, quick actions, local usage history and the settings panel in the native Windows app.
+Milestone 4 is complete: Lumen finds documents through their contents as well as by filename. Full-text search covers TXT, Markdown, LOG, CSV, JSON, XML, YAML, DOCX and PDF, keeps the content index in sync with the file index (add, update, rename, delete), shows short highlighted excerpts in an **In Documents** section and keeps filename matches ahead of content matches. All 36 automated tests pass, the frontend build and the Windows production build (with NSIS installer) succeed, and the native app was tested with representative TXT, Markdown, DOCX and PDF documents, including live changes through the filesystem watcher.

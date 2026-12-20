@@ -88,10 +88,10 @@ export const SearchResults = memo(function SearchResults({
     >
       <LayoutGroup id="lumen-results">
         {sections.map((section) => {
-          const headingId = `lumen-section-${section.kind}`;
+          const headingId = `lumen-section-${section.id}`;
           return (
             <div
-              key={section.kind}
+              key={section.id}
               role="group"
               aria-labelledby={headingId}
               className="result-section"

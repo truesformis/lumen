@@ -218,7 +218,7 @@ fn lookup_indexed(conn: &rusqlite::Connection, requested: &str) -> Option<String
     .ok()
 }
 
-fn canonical_roots(conn: &rusqlite::Connection) -> Vec<PathBuf> {
+pub(crate) fn canonical_roots(conn: &rusqlite::Connection) -> Vec<PathBuf> {
     repository::list_roots(conn)
         .into_iter()
         .filter_map(|root| fs::canonicalize(&root.path).ok())
@@ -226,7 +226,7 @@ fn canonical_roots(conn: &rusqlite::Connection) -> Vec<PathBuf> {
 }
 
 /// Every previewable path must resolve inside one of the indexed roots.
-fn is_inside_roots(canonical: &Path, roots: &[PathBuf]) -> bool {
+pub(crate) fn is_inside_roots(canonical: &Path, roots: &[PathBuf]) -> bool {
     let normalize = |path: &Path| {
         path.to_string_lossy()
             .trim_start_matches(r"\\?\")

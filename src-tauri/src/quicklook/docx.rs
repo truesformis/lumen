@@ -90,8 +90,19 @@ fn append_decoded(out: &mut String, raw: &str) {
     out.push_str(rest);
 }
 
-pub(super) fn extract_paragraphs(
+pub(crate) fn extract_paragraphs(
     xml: &str,
+    cancel: &dyn Fn() -> bool,
+) -> Result<(Vec<String>, bool), QuickLookError> {
+    extract_paragraphs_limited(xml, MAX_PARAGRAPHS, MAX_CHARS, cancel)
+}
+
+/// Paragraph extraction with caller-provided caps, shared by Quick Look (small
+/// preview window) and the full-text index (larger document budget).
+pub(crate) fn extract_paragraphs_limited(
+    xml: &str,
+    max_paragraphs: usize,
+    max_chars: usize,
     cancel: &dyn Fn() -> bool,
 ) -> Result<(Vec<String>, bool), QuickLookError> {
     let mut paragraphs: Vec<String> = Vec::new();
@@ -154,8 +165,8 @@ pub(super) fn extract_paragraphs(
                     current.clear();
                     in_text = false;
                     if !paragraph.is_empty() {
-                        if paragraphs.len() >= MAX_PARAGRAPHS
-                            || total_chars + paragraph.len() > MAX_CHARS
+                        if paragraphs.len() >= max_paragraphs
+                            || total_chars + paragraph.len() > max_chars
                         {
                             truncated = true;
                             return finish(paragraphs, truncated);
@@ -181,7 +192,7 @@ pub(super) fn extract_paragraphs(
 
     let tail = current.trim_end().to_string();
     if !tail.is_empty() {
-        if paragraphs.len() >= MAX_PARAGRAPHS || total_chars + tail.len() > MAX_CHARS {
+        if paragraphs.len() >= max_paragraphs || total_chars + tail.len() > max_chars {
             truncated = true;
         } else {
             paragraphs.push(tail);

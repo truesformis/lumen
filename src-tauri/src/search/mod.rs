@@ -4,6 +4,8 @@ pub mod engine;
 pub mod query_parser;
 pub mod ranking;
 #[cfg(test)]
+mod content_tests;
+#[cfg(test)]
 mod tests;
 
 use serde::Serialize;
@@ -21,4 +23,9 @@ pub struct SearchResultItem {
     pub app_icon: Option<String>,
     pub can_elevate: bool,
     pub path: Option<String>,
+    /// `Some("content")` when the query matched inside the document body
+    /// rather than in its name; `None` for filename matches.
+    pub match_source: Option<String>,
+    /// Short plain-text excerpt around the body match (content matches only).
+    pub excerpt: Option<String>,
 }

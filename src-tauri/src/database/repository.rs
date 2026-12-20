@@ -558,6 +558,114 @@ pub fn delete_file_prefix(conn: &Connection, path: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// File extensions whose contents are extracted for full-text search.
+pub const CONTENT_EXTENSIONS: &[&str] = &[
+    "txt", "md", "log", "csv", "json", "xml", "yaml", "yml", "docx", "pdf",
+];
+
+#[derive(Debug, Clone)]
+pub struct ContentFile {
+    pub path: String,
+    pub ext: String,
+    pub size: i64,
+    pub modified: i64,
+}
+
+pub fn content_file(conn: &Connection, file_id: i64) -> Option<ContentFile> {
+    conn.query_row(
+        "SELECT path, ext, size, modified FROM files WHERE id = ?1 AND kind = 'file'",
+        params![file_id],
+        |row| {
+            Ok(ContentFile {
+                path: row.get(0)?,
+                ext: row.get(1)?,
+                size: row.get(2)?,
+                modified: row.get(3)?,
+            })
+        },
+    )
+    .optional()
+    .ok()
+    .flatten()
+}
+
+/// Stored (size, modified) fingerprint of a document's content extraction.
+pub fn content_fingerprint(conn: &Connection, file_id: i64) -> Option<(i64, i64)> {
+    conn.query_row(
+        "SELECT size, modified FROM file_content WHERE file_id = ?1",
+        params![file_id],
+        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+    )
+    .optional()
+    .ok()
+    .flatten()
+}
+
+/// Supported documents with no fresh content extraction: new files, changed
+/// files (size or modification time differs) and files never processed yet.
+pub fn pending_content_file_ids(conn: &Connection, limit: usize) -> Vec<i64> {
+    let allowed = CONTENT_EXTENSIONS
+        .iter()
+        .map(|ext| format!("'{ext}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        "SELECT f.id FROM files f LEFT JOIN file_content c ON c.file_id = f.id
+         WHERE f.kind = 'file' AND f.ext IN ({allowed})
+           AND (c.file_id IS NULL OR c.size != f.size OR c.modified != f.modified)
+         ORDER BY f.modified DESC, f.id ASC LIMIT ?1"
+    );
+    let mut out = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(&sql) {
+        if let Ok(rows) = stmt.query_map(params![limit as i64], |row| row.get::<_, i64>(0)) {
+            out.extend(rows.filter_map(|r| r.ok()));
+        }
+    }
+    out
+}
+
+/// Save an extraction result when the file row still matches the fingerprint
+/// read before extraction. Returns Ok(false) when the file changed meanwhile.
+pub fn save_file_content(
+    conn: &mut Connection,
+    file_id: i64,
+    size: i64,
+    modified: i64,
+    status: &str,
+    body: &str,
+) -> Result<bool, String> {
+    let current: Option<(i64, i64)> = conn
+        .query_row(
+            "SELECT size, modified FROM files WHERE id = ?1 AND kind = 'file'",
+            params![file_id],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    if current != Some((size, modified)) {
+        return Ok(false);
+    }
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM file_content WHERE file_id = ?1", params![file_id])
+        .map_err(|e| e.to_string())?;
+    tx.execute(
+        "INSERT INTO file_content(file_id, body, status, size, modified, char_count, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            file_id,
+            body,
+            status,
+            size,
+            modified,
+            body.chars().count() as i64,
+            now_secs()
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
 #[derive(Debug, Clone)]
 pub struct FileRow {
     pub id: i64,

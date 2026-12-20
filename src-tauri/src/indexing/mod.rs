@@ -2,6 +2,7 @@
 //! filesystem watcher and the app catalog refresh; searches never wait on it.
 
 pub mod application_indexer;
+pub mod content;
 pub mod file_indexer;
 pub mod scanner;
 pub mod watcher;
@@ -111,6 +112,11 @@ impl IndexManager {
         *roots.write().unwrap() = root_list;
         *exclusions.write().unwrap() = exclusion_list;
 
+        // Content extraction runs on its own worker thread so large documents
+        // never delay scans, live updates or searches.
+        let (content_tx, content_rx) = mpsc::channel::<content::ContentMsg>();
+        content::spawn(db.clone(), cancel.clone(), content_rx);
+
         let worker = Worker {
             app,
             db,
@@ -119,6 +125,7 @@ impl IndexManager {
             roots,
             exclusions,
             roots_map: HashMap::new(),
+            content_tx,
         };
         std::thread::Builder::new()
             .name("lumen-indexer".into())
@@ -189,9 +196,14 @@ struct Worker {
     roots: Arc<RwLock<Vec<RootRecord>>>,
     exclusions: Arc<RwLock<HashSet<String>>>,
     roots_map: HashMap<i64, PathBuf>,
+    content_tx: Sender<content::ContentMsg>,
 }
 
 impl Worker {
+    fn request_content_scan(&self) {
+        let _ = self.content_tx.send(content::ContentMsg::Scan);
+    }
+
     fn emit_status(&self) {
         let snapshot = self.status.lock().unwrap().clone();
         let _ = self.app.emit(EVENT_INDEX_STATUS, snapshot);
@@ -340,6 +352,7 @@ impl Worker {
         if !touched_roots.is_empty() {
             self.update_totals();
             self.emit_status();
+            self.request_content_scan();
         }
     }
 
@@ -404,6 +417,7 @@ impl Worker {
                 }
                 self.update_totals();
                 self.emit_status();
+                self.request_content_scan();
             }
         }
     }
@@ -468,6 +482,8 @@ impl Worker {
         }
         self.update_totals();
         self.emit_status();
+        // Backfill or refresh document contents after every reconciliation.
+        self.request_content_scan();
     }
 }
 

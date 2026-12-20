@@ -15,9 +15,13 @@ use crate::database::Database;
 const MAX_LOCAL_RESULTS: usize = 10;
 const MAX_APPS: usize = 5;
 const MAX_FILES: usize = 7;
+const MAX_CONTENT_RESULTS: usize = 4;
 const MAX_FOLDERS: usize = 4;
 const SQL_CANDIDATE_LIMIT: i64 = 500;
 const FALLBACK_LIMIT: i64 = 2500;
+const CONTENT_CANDIDATE_LIMIT: i64 = 40;
+const EXCERPT_TOKENS: i64 = 18;
+const EXCERPT_MAX_CHARS: usize = 240;
 
 fn icon_data_url(png: &Option<Vec<u8>>) -> Option<String> {
     let blob = png.as_ref()?;
@@ -70,6 +74,8 @@ fn app_item(app: &AppRow, score: f64) -> (f64, SearchResultItem) {
             app_icon: icon_data_url(&app.icon_png),
             can_elevate: app.can_elevate,
             path: Some(location),
+            match_source: None,
+            excerpt: None,
         },
     )
 }
@@ -78,9 +84,15 @@ struct FileCandidate {
     row: FileRow,
     is_dir: bool,
     score: f64,
+    match_source: Option<&'static str>,
+    excerpt: Option<String>,
 }
 
-fn file_item(row: &FileRow) -> SearchResultItem {
+fn file_item(
+    row: &FileRow,
+    match_source: Option<&str>,
+    excerpt: Option<String>,
+) -> SearchResultItem {
     let is_dir = row.kind == "folder";
     let parent = std::path::Path::new(&row.dir)
         .file_name()
@@ -109,6 +121,8 @@ fn file_item(row: &FileRow) -> SearchResultItem {
         app_icon: None,
         can_elevate: false,
         path: Some(row.path.clone()),
+        match_source: match_source.map(str::to_string),
+        excerpt,
     }
 }
 
@@ -116,17 +130,14 @@ fn escape_like(value: &str) -> String {
     value.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
 }
 
-fn query_files(
+/// Metadata filters shared by filename candidates and content matches
+/// (categories, extensions and folder scope).
+fn append_metadata_filters(
     conn: &Connection,
+    sql: &mut String,
+    params_vec: &mut Vec<Value>,
     parsed: &ParsedQuery,
-    use_terms: bool,
-    limit: i64,
-) -> Vec<FileRow> {
-    let mut sql = String::from(
-        "SELECT id, path, name, dir, ext, kind, category, modified, size FROM files WHERE 1=1",
-    );
-    let mut params_vec: Vec<Value> = Vec::new();
-
+) {
     if !parsed.categories.is_empty() {
         let has_folder = parsed.categories.iter().any(|c| c == "folder");
         let cats: Vec<&String> = parsed.categories.iter().filter(|c| *c != "folder").collect();
@@ -186,6 +197,19 @@ fn query_files(
             params_vec.push(Value::Text(pattern));
         }
     }
+}
+
+fn query_files(
+    conn: &Connection,
+    parsed: &ParsedQuery,
+    use_terms: bool,
+    limit: i64,
+) -> Vec<FileRow> {
+    let mut sql = String::from(
+        "SELECT id, path, name, dir, ext, kind, category, modified, size FROM files WHERE 1=1",
+    );
+    let mut params_vec: Vec<Value> = Vec::new();
+    append_metadata_filters(conn, &mut sql, &mut params_vec, parsed);
     if use_terms && !parsed.terms.is_empty() {
         let long_terms: Vec<&String> = parsed.terms.iter().filter(|t| t.chars().count() >= 3).collect();
         if !long_terms.is_empty() {
@@ -276,7 +300,160 @@ fn score_file(
         is_dir: row.kind == "folder",
         row,
         score,
+        match_source: None,
+        excerpt: None,
     })
+}
+
+fn quote_fts(text: &str) -> String {
+    format!("\"{}\"", text.replace('"', "\"\""))
+}
+
+/// FTS5 MATCH expression for body searches: every word must match, words use
+/// prefix matching so partial words work while typing, and quoted phrases
+/// must appear as contiguous tokens.
+fn content_match_expression(parsed: &ParsedQuery) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    for phrase in &parsed.phrases {
+        let normalized = phrase.split_whitespace().collect::<Vec<_>>().join(" ");
+        if normalized.is_empty() {
+            continue;
+        }
+        parts.push(quote_fts(&normalized));
+    }
+    for term in &parsed.terms {
+        if term.chars().count() < 2 || !term.chars().any(|c| c.is_alphanumeric()) {
+            continue;
+        }
+        parts.push(format!("{}*", quote_fts(term)));
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" AND "))
+    }
+}
+
+fn excerpt_for(raw: &str) -> String {
+    let mut out = String::new();
+    let mut last_space = true;
+    for ch in raw.chars() {
+        let mapped = if ch.is_whitespace() || ch.is_control() {
+            ' '
+        } else {
+            ch
+        };
+        if mapped == ' ' {
+            if last_space {
+                continue;
+            }
+            last_space = true;
+        } else {
+            last_space = false;
+        }
+        out.push(mapped);
+    }
+    let trimmed = out.trim();
+    if trimmed.chars().count() <= EXCERPT_MAX_CHARS {
+        return trimmed.to_string();
+    }
+    let mut cut: String = trimmed.chars().take(EXCERPT_MAX_CHARS).collect();
+    cut.push('…');
+    cut
+}
+
+struct ContentCandidate {
+    row: FileRow,
+    score: f64,
+    excerpt: String,
+}
+
+/// Files whose body contains the unquoted multi-word query as one exact
+/// phrase. Used only to add a small ranking bonus.
+fn phrase_match_ids(conn: &Connection, parsed: &ParsedQuery) -> HashSet<i64> {
+    if !parsed.phrases.is_empty() || parsed.terms.len() < 2 {
+        return HashSet::new();
+    }
+    let phrase = parsed.terms.join(" ");
+    if phrase.trim().is_empty() {
+        return HashSet::new();
+    }
+    let mut ids = HashSet::new();
+    if let Ok(mut stmt) =
+        conn.prepare("SELECT rowid FROM content_fts WHERE content_fts MATCH ?1 LIMIT 200")
+    {
+        if let Ok(rows) = stmt.query_map(params![quote_fts(&phrase)], |row| row.get::<_, i64>(0)) {
+            ids.extend(rows.filter_map(|r| r.ok()));
+        }
+    }
+    ids
+}
+
+fn search_content(
+    conn: &Connection,
+    parsed: &ParsedQuery,
+    usage: &HashMap<String, (i64, i64)>,
+    now: i64,
+) -> Vec<ContentCandidate> {
+    let Some(match_expr) = content_match_expression(parsed) else {
+        return Vec::new();
+    };
+    let mut sql = format!(
+        "SELECT f.id, f.path, f.name, f.dir, f.ext, f.kind, f.category, f.modified, f.size,
+                bm25(content_fts) AS rank,
+                snippet(content_fts, 0, '', '', ' … ', {EXCERPT_TOKENS}) AS excerpt
+         FROM content_fts
+         JOIN files f ON f.id = content_fts.rowid
+         WHERE content_fts MATCH ? AND f.kind = 'file'"
+    );
+    let mut params_vec: Vec<Value> = vec![Value::Text(match_expr)];
+    append_metadata_filters(conn, &mut sql, &mut params_vec, parsed);
+    sql.push_str(" ORDER BY rank LIMIT ?");
+    params_vec.push(Value::Integer(CONTENT_CANDIDATE_LIMIT));
+
+    let phrase_ids = phrase_match_ids(conn, parsed);
+    let mut out = Vec::new();
+    let Ok(mut stmt) = conn.prepare(&sql) else {
+        return out;
+    };
+    let rows = stmt.query_map(params_from_iter(params_vec.iter()), |row| {
+        Ok((
+            FileRow {
+                id: row.get(0)?,
+                path: row.get(1)?,
+                name: row.get(2)?,
+                dir: row.get(3)?,
+                ext: row.get(4)?,
+                kind: row.get(5)?,
+                category: row.get(6)?,
+                modified: row.get(7)?,
+                size: row.get(8)?,
+            },
+            row.get::<_, f64>(9)?,
+            row.get::<_, String>(10)?,
+        ))
+    });
+    let Ok(rows) = rows else {
+        return out;
+    };
+    for (row, rank, snippet) in rows.filter_map(|r| r.ok()) {
+        let excerpt = excerpt_for(&snippet);
+        if excerpt.is_empty() {
+            continue;
+        }
+        let key = format!("file:{}", row.path.to_lowercase());
+        let (count, last_used) = usage.get(&key).copied().unwrap_or((0, 0));
+        let score = ranking::content_score(
+            rank,
+            phrase_ids.contains(&row.id),
+            count,
+            last_used,
+            row.modified,
+            now,
+        );
+        out.push(ContentCandidate { row, score, excerpt });
+    }
+    out
 }
 
 pub fn search(db: &Database, raw_query: &str) -> Vec<SearchResultItem> {
@@ -401,6 +578,22 @@ pub fn search(db: &Database, raw_query: &str) -> Vec<SearchResultItem> {
                     }
                 }
             }
+            // Body matches are a separate, lower-priority tier. A file that
+            // already matched by name keeps its filename match.
+            if !parsed.terms.is_empty() {
+                let filename_ids: HashSet<i64> = candidates.iter().map(|c| c.row.id).collect();
+                for content in search_content(&conn, &parsed, &usage, now) {
+                    if !filename_ids.contains(&content.row.id) {
+                        candidates.push(FileCandidate {
+                            is_dir: false,
+                            row: content.row,
+                            score: content.score,
+                            match_source: Some("content"),
+                            excerpt: Some(content.excerpt),
+                        });
+                    }
+                }
+            }
         }
 
         candidates.sort_by(|a, b| {
@@ -411,6 +604,7 @@ pub fn search(db: &Database, raw_query: &str) -> Vec<SearchResultItem> {
         });
 
         let mut file_count = 0usize;
+        let mut content_count = 0usize;
         let mut folder_count = 0usize;
         for c in candidates {
             if c.is_dir {
@@ -418,13 +612,18 @@ pub fn search(db: &Database, raw_query: &str) -> Vec<SearchResultItem> {
                     continue;
                 }
                 folder_count += 1;
+            } else if c.match_source == Some("content") {
+                if content_count >= MAX_CONTENT_RESULTS {
+                    continue;
+                }
+                content_count += 1;
             } else {
                 if file_count >= MAX_FILES {
                     continue;
                 }
                 file_count += 1;
             }
-            let item = file_item(&c.row);
+            let item = file_item(&c.row, c.match_source, c.excerpt);
             results.push((c.score, item));
         }
     }

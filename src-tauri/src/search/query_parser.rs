@@ -64,6 +64,9 @@ pub enum RecentKind {
 pub struct ParsedQuery {
     pub raw: String,
     pub terms: Vec<String>,
+    /// Exact phrases typed between double quotes. Their words also appear in
+    /// `terms`, so filename matching and highlighting keep working.
+    pub phrases: Vec<String>,
     pub extensions: Vec<String>,
     pub categories: Vec<String>,
     pub folder: Option<String>,
@@ -121,12 +124,64 @@ pub fn category_for_type(value: &str) -> Option<&'static str> {
     }
 }
 
+/// Split input into whitespace-separated tokens, keeping quoted phrases
+/// together. Returns `(text, was_quoted)` pairs.
+fn tokenize(input: &str) -> Vec<(String, bool)> {
+    let mut tokens: Vec<(String, bool)> = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+    for ch in input.chars() {
+        if ch == '"' {
+            if in_quotes {
+                let text = current.trim().to_string();
+                current.clear();
+                in_quotes = false;
+                if !text.is_empty() {
+                    tokens.push((text, true));
+                }
+            } else {
+                let text = current.trim().to_string();
+                current.clear();
+                if !text.is_empty() {
+                    tokens.push((text, false));
+                }
+                in_quotes = true;
+            }
+            continue;
+        }
+        if ch.is_whitespace() && !in_quotes {
+            let text = current.trim().to_string();
+            current.clear();
+            if !text.is_empty() {
+                tokens.push((text, false));
+            }
+            continue;
+        }
+        current.push(ch);
+    }
+    let text = current.trim().to_string();
+    if !text.is_empty() {
+        tokens.push((text, in_quotes));
+    }
+    tokens
+}
+
 pub fn parse(input: &str) -> ParsedQuery {
     let mut parsed = ParsedQuery {
         raw: input.trim().to_string(),
         ..Default::default()
     };
-    for token in input.split_whitespace() {
+    for (token, quoted) in tokenize(input) {
+        if quoted {
+            let lower = token.to_lowercase();
+            if !parsed.phrases.iter().any(|phrase| phrase == &lower) {
+                parsed.phrases.push(lower.clone());
+            }
+            for word in lower.split_whitespace() {
+                parsed.terms.push(word.to_string());
+            }
+            continue;
+        }
         let lower = token.to_lowercase();
         if let Some(value) = lower.strip_prefix("type:") {
             if matches!(value, "app" | "apps" | "application" | "applications") {
@@ -232,5 +287,18 @@ mod tests {
         assert!(q.files_only);
         let q = parse("chrome");
         assert!(q.terms.contains(&"chrome".to_string()));
+    }
+
+    #[test]
+    fn parses_quoted_phrases() {
+        let q = parse("\"climate change\" in Iceland");
+        assert_eq!(q.phrases, vec!["climate change".to_string()]);
+        assert_eq!(q.terms, vec!["climate", "change", "in", "iceland"]);
+        let q = parse("pdf \"big report\"");
+        assert_eq!(q.extensions, vec!["pdf"]);
+        assert_eq!(q.phrases, vec!["big report".to_string()]);
+        // Unterminated quote still works as a plain term sequence.
+        let q = parse("\"climate change");
+        assert_eq!(q.phrases, vec!["climate change".to_string()]);
     }
 }

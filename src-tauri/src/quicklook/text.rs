@@ -23,7 +23,7 @@ pub fn language_for(ext: &str) -> &'static str {
     }
 }
 
-fn decode_text(raw: &[u8]) -> String {
+pub(crate) fn decode_text(raw: &[u8]) -> String {
     if raw.len() >= 2 && raw[0] == 0xFF && raw[1] == 0xFE {
         let body = &raw[2..raw.len() - (raw.len() - 2) % 2];
         let units: Vec<u16> = body

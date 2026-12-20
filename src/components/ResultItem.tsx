@@ -40,6 +40,8 @@ export const ResultItem = memo(function ResultItem({
   highlightTerms: terms,
   onOpen,
 }: ResultItemProps) {
+  const contentExcerpt =
+    result.contentMatch && result.excerpt ? result.excerpt : null;
   return (
     <motion.div
       id={`lumen-result-${result.id}`}
@@ -47,9 +49,12 @@ export const ResultItem = memo(function ResultItem({
       aria-selected={selected}
       data-selected={selected}
       data-kind={result.kind}
+      data-match-source={contentExcerpt ? "content" : undefined}
       data-result-index={result.index}
       data-result-title={result.title}
-      className="result-item relative flex h-12 cursor-default items-center gap-3 rounded-[12px] px-3"
+      className={`result-item relative flex cursor-default items-center gap-3 rounded-[12px] px-3 ${
+        contentExcerpt ? "result-item--content" : "h-12"
+      }`}
       initial={{ opacity: 0, y: 5 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{
@@ -73,6 +78,11 @@ export const ResultItem = memo(function ResultItem({
         <span className="result-title truncate text-[14.5px] font-medium leading-[19px] tracking-[-0.009em] text-[var(--text-primary)]">
           <HighlightedText text={result.title} terms={terms} />
         </span>
+        {contentExcerpt && (
+          <span className="result-excerpt" title={contentExcerpt}>
+            <HighlightedText text={contentExcerpt} terms={terms} />
+          </span>
+        )}
         <span
           className="result-subtitle truncate text-[12px] font-normal leading-[16px] text-[var(--text-secondary)]"
           title={result.realPath ?? result.subtitle}
@@ -81,7 +91,10 @@ export const ResultItem = memo(function ResultItem({
         </span>
       </span>
 
-      <span className="result-meta relative z-10 shrink-0">{result.meta}</span>
+      <span className="relative z-10 flex shrink-0 flex-col items-end gap-[5px]">
+        {contentExcerpt && <span className="result-match-badge">Content</span>}
+        <span className="result-meta">{result.meta}</span>
+      </span>
     </motion.div>
   );
 });

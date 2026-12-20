@@ -60,6 +60,10 @@ export interface SearchResult {
   canElevate?: boolean;
   /** Real filesystem path for file/folder actions. */
   realPath?: string | null;
+  /** Short excerpt around the hit when the document body matched. */
+  excerpt?: string | null;
+  /** True when the result matched inside the document, not its name. */
+  contentMatch?: boolean;
 }
 
 export interface DisplayResult extends SearchResult {
@@ -68,6 +72,8 @@ export interface DisplayResult extends SearchResult {
 }
 
 export interface ResultSection {
+  /** Stable identity for React keys and ARIA labels (kind can repeat). */
+  id: string;
   kind: ResultKind;
   title: string;
   results: DisplayResult[];
@@ -146,6 +152,10 @@ export interface BackendSearchItem {
   appIcon: string | null;
   canElevate: boolean;
   path: string | null;
+  /** "content" when the match came from the document body. */
+  matchSource: string | null;
+  /** Short plain-text excerpt around the matched terms. */
+  excerpt: string | null;
 }
 
 export interface ToastMessage {

@@ -16,11 +16,7 @@ const SECTION_TITLES: Record<ResultKind, string> = {
   web: "Web Searches",
 };
 
-const LOCAL_KINDS: Array<Exclude<ResultKind, "web">> = [
-  "application",
-  "file",
-  "folder",
-];
+const CONTENT_SECTION_TITLE = "In Documents";
 
 const EMPTY_RESPONSE: SearchResponse = { sections: [], flat: [] };
 
@@ -37,6 +33,8 @@ export function mapBackendItem(item: BackendSearchItem): SearchResult {
     appId: item.appId,
     canElevate: item.canElevate,
     realPath: item.path,
+    contentMatch: item.matchSource === "content",
+    excerpt: item.excerpt ?? null,
   };
   if (item.kind === "application") {
     return {
@@ -104,16 +102,50 @@ export function buildResponse(
   const sections: ResultSection[] = [];
   let index = 0;
 
-  for (const kind of LOCAL_KINDS) {
-    const matching = localResults.filter((item) => item.kind === kind);
-    if (matching.length === 0) {
+  // Files that matched by name stay in "Files"; files found through their
+  // contents get their own section after them so filename hits keep priority
+  // and the two kinds of match stay visually distinct.
+  const fileResults = localResults.filter((item) => item.kind === "file");
+  const localGroups: Array<{
+    id: string;
+    kind: Exclude<ResultKind, "web">;
+    title: string;
+    items: SearchResult[];
+  }> = [
+    {
+      id: "application",
+      kind: "application",
+      title: SECTION_TITLES.application,
+      items: localResults.filter((item) => item.kind === "application"),
+    },
+    {
+      id: "file",
+      kind: "file",
+      title: SECTION_TITLES.file,
+      items: fileResults.filter((item) => !item.contentMatch),
+    },
+    {
+      id: "content",
+      kind: "file",
+      title: CONTENT_SECTION_TITLE,
+      items: fileResults.filter((item) => item.contentMatch),
+    },
+    {
+      id: "folder",
+      kind: "folder",
+      title: SECTION_TITLES.folder,
+      items: localResults.filter((item) => item.kind === "folder"),
+    },
+  ];
+  for (const group of localGroups) {
+    if (group.items.length === 0) {
       continue;
     }
-    const results: DisplayResult[] = matching.map((item) => ({
+    const results: DisplayResult[] = group.items.map((item) => ({
       ...item,
       index: index++,
     }));
-    sections.push({ kind, title: SECTION_TITLES[kind], results });
+    sections.push({ id: group.id, kind: group.kind, title: group.title, results });
   }
 
   if (isWebWorthyQuery(displayQuery)) {
@@ -133,7 +165,7 @@ export function buildResponse(
       index: index + offset,
     }));
     if (webResults.length > 0) {
-      sections.push({ kind: "web", title: SECTION_TITLES.web, results: webResults });
+      sections.push({ id: "web", kind: "web", title: SECTION_TITLES.web, results: webResults });
       index += webResults.length;
     }
   }

@@ -2,7 +2,7 @@
 
 use rusqlite::Connection;
 
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 pub const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -89,6 +89,42 @@ CREATE TRIGGER IF NOT EXISTS files_au AFTER UPDATE OF name ON files BEGIN
     INSERT INTO files_fts(rowid, name) VALUES (new.id, new.name);
 END;
 
+CREATE TABLE IF NOT EXISTS file_content (
+    file_id INTEGER PRIMARY KEY,
+    body TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'empty',
+    size INTEGER NOT NULL DEFAULT 0,
+    modified INTEGER NOT NULL DEFAULT 0,
+    char_count INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS content_fts USING fts5(
+    body,
+    content='file_content',
+    content_rowid='file_id',
+    tokenize='unicode61 remove_diacritics 2'
+);
+
+CREATE TRIGGER IF NOT EXISTS content_fts_ai AFTER INSERT ON file_content BEGIN
+    INSERT INTO content_fts(rowid, body) VALUES (new.file_id, new.body);
+END;
+
+CREATE TRIGGER IF NOT EXISTS content_fts_ad AFTER DELETE ON file_content BEGIN
+    INSERT INTO content_fts(content_fts, rowid, body) VALUES ('delete', old.file_id, old.body);
+END;
+
+CREATE TRIGGER IF NOT EXISTS content_fts_au AFTER UPDATE OF body ON file_content BEGIN
+    INSERT INTO content_fts(content_fts, rowid, body) VALUES ('delete', old.file_id, old.body);
+    INSERT INTO content_fts(rowid, body) VALUES (new.file_id, new.body);
+END;
+
+-- Keep the content index tied to the file index: any deletion of a files row
+-- (single file, folder prefix, root removal, rebuild) drops its content too.
+CREATE TRIGGER IF NOT EXISTS files_content_ad AFTER DELETE ON files BEGIN
+    DELETE FROM file_content WHERE file_id = old.id;
+END;
+
 CREATE TABLE IF NOT EXISTS usage (
     item_key TEXT PRIMARY KEY,
     kind TEXT NOT NULL,
@@ -133,23 +169,26 @@ pub fn init(conn: &Connection) -> rusqlite::Result<()> {
         )
         .ok()
         .and_then(|v| v.parse().ok());
-    let migrate = matches!(previous, Some(v) if v != SCHEMA_VERSION);
-    if migrate {
-        // The FTS table definition changed; recreate and rebuild it from the
-        // existing files table so the file index itself is preserved.
+    // Version 2 switched the filename index to the trigram tokenizer, so only
+    // databases older than that need the filename FTS table rebuilt. Later
+    // migrations are additive: the file index and usage history are preserved.
+    let rebuild_name_fts = matches!(previous, Some(v) if v < 2);
+    if rebuild_name_fts {
         conn.execute_batch(
             "DROP TRIGGER IF EXISTS files_ai; DROP TRIGGER IF EXISTS files_ad;
              DROP TRIGGER IF EXISTS files_au; DROP TABLE IF EXISTS files_fts;",
         )?;
     }
     conn.execute_batch(SCHEMA_SQL)?;
-    if migrate {
+    if rebuild_name_fts {
         conn.execute("INSERT INTO files_fts(files_fts) VALUES ('rebuild')", [])?;
     }
-    conn.execute(
-        "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', ?1)",
-        [SCHEMA_VERSION.to_string()],
-    )?;
+    if previous != Some(SCHEMA_VERSION) {
+        conn.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', ?1)",
+            [SCHEMA_VERSION.to_string()],
+        )?;
+    }
     for pattern in DEFAULT_EXCLUSIONS {
         conn.execute(
             "INSERT OR IGNORE INTO exclusions(pattern, builtin) VALUES (?1, 1)",

@@ -223,6 +223,32 @@ pub fn score(input: &ScoreInput<'_>, parsed: &ParsedQuery, now: i64) -> Option<f
     Some(total)
 }
 
+const CONTENT_BASE: f64 = 80.0;
+const CONTENT_RELEVANCE_MAX: f64 = 100.0;
+const CONTENT_PHRASE_BONUS: f64 = 20.0;
+
+/// Score for a document that matched only inside its body. The whole tier
+/// stays below every filename tier (including a path-only match at 250) so
+/// filename matches keep priority. `bm25` is the FTS5 rank (zero or negative;
+/// more negative is a better match).
+pub fn content_score(
+    bm25: f64,
+    exact_phrase: bool,
+    usage_count: i64,
+    last_used: i64,
+    modified: i64,
+    now: i64,
+) -> f64 {
+    let relevance = (-bm25).max(0.0);
+    let mut total = CONTENT_BASE + CONTENT_RELEVANCE_MAX * (relevance / (relevance + 4.0));
+    if exact_phrase {
+        total += CONTENT_PHRASE_BONUS;
+    }
+    total += usage_boost(usage_count, last_used, now) * 0.5;
+    total += modified_boost(modified, now) * 0.3;
+    total
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -259,5 +285,31 @@ mod tests {
         assert!(score(&input("Notepad", true), &q, 1_000_000).is_some());
         let q = parse("calcul");
         assert!(score(&input("Calculator", true), &q, 1_000_000).is_some());
+    }
+
+    #[test]
+    fn content_matches_stay_below_filename_tiers() {
+        let now = 1_700_000_000;
+        // Even a very strong content match (best relevance, exact phrase,
+        // heavy usage, brand-new file) stays below a path-only filename match.
+        let best_content = content_score(-1000.0, true, 500, now, now, now);
+        assert!(best_content < PATH_CONTAINS, "content score was {best_content}");
+        let q = parse("island");
+        let path_match = score(
+            &ScoreInput {
+                name: "Holidays.md",
+                is_dir: false,
+                is_app: false,
+                dir: r"C:\Users\me\Pictures\Island",
+                modified: 0,
+                usage_count: 0,
+                last_used: 0,
+            },
+            &q,
+            now,
+        )
+        .unwrap();
+        assert!(path_match > best_content);
+        assert!(content_score(-50.0, true, 0, 0, now, now) > content_score(-0.5, false, 0, 0, now, now));
     }
 }
