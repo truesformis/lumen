@@ -1,0 +1,885 @@
+//! Data access helpers shared by the indexer, app discovery and commands.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::Serialize;
+
+pub fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RootRecord {
+    pub id: i64,
+    pub path: String,
+    pub label: String,
+    pub is_default: bool,
+    pub indexed_count: i64,
+    pub status: String,
+    pub last_scan_completed: Option<i64>,
+}
+
+pub fn default_roots() -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let candidates: [(&str, Option<PathBuf>); 6] = [
+        ("Desktop", dirs::desktop_dir()),
+        ("Documents", dirs::document_dir()),
+        ("Downloads", dirs::download_dir()),
+        ("Pictures", dirs::picture_dir()),
+        ("Music", dirs::audio_dir()),
+        ("Videos", dirs::video_dir()),
+    ];
+    for (label, path) in candidates {
+        let Some(path) = path else { continue };
+        if !path.is_dir() {
+            continue;
+        }
+        let text = path.to_string_lossy().to_string();
+        if out.iter().any(|(_, p)| p.eq_ignore_ascii_case(&text)) {
+            continue;
+        }
+        out.push((text, label.to_string()));
+    }
+    out
+}
+
+pub fn seed_default_roots(conn: &Connection) -> rusqlite::Result<()> {
+    let count: i64 = conn.query_row("SELECT COUNT(*) FROM roots", [], |r| r.get(0))?;
+    if count > 0 {
+        return Ok(());
+    }
+    let now = now_secs();
+    for (path, label) in default_roots() {
+        conn.execute(
+            "INSERT OR IGNORE INTO roots(path, label, is_default, added_at) VALUES (?1, ?2, 1, ?3)",
+            params![path, label, now],
+        )?;
+    }
+    let _: i64 = conn.query_row("SELECT COUNT(*) FROM roots", [], |r| r.get(0))?;
+    conn.execute(
+        "INSERT OR IGNORE INTO root_state(root_id, status) SELECT id, 'pending' FROM roots",
+        [],
+    )?;
+    Ok(())
+}
+
+pub fn list_roots(conn: &Connection) -> Vec<RootRecord> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT r.id, r.path, r.label, r.is_default, COALESCE(s.indexed_count, 0),
+                    COALESCE(s.status, 'pending'), s.last_scan_completed
+             FROM roots r LEFT JOIN root_state s ON s.root_id = r.id
+             ORDER BY r.is_default DESC, r.label COLLATE NOCASE",
+        )
+        .unwrap();
+    let rows = stmt
+        .query_map([], |row| {
+            Ok(RootRecord {
+                id: row.get(0)?,
+                path: row.get(1)?,
+                label: row.get(2)?,
+                is_default: row.get::<_, i64>(3)? != 0,
+                indexed_count: row.get(4)?,
+                status: row.get(5)?,
+                last_scan_completed: row.get(6)?,
+            })
+        })
+        .unwrap();
+    rows.filter_map(|r| r.ok()).collect()
+}
+
+pub fn add_root(conn: &Connection, path: &str, label: Option<&str>) -> Result<i64, String> {
+    let trimmed = path.trim().trim_matches('"');
+    if trimmed.is_empty() {
+        return Err("Folder path is empty".into());
+    }
+    let p = Path::new(trimmed);
+    if !p.is_dir() {
+        return Err("That folder does not exist".into());
+    }
+    let canonical = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let path_text = strip_verbatim(&canonical.to_string_lossy());
+    let label_text = label
+        .map(|s| s.to_string())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| {
+            canonical
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| path_text.clone())
+        });
+    let now = now_secs();
+    conn.execute(
+        "INSERT OR IGNORE INTO roots(path, label, is_default, added_at) VALUES (?1, ?2, 0, ?3)",
+        params![path_text, label_text, now],
+    )
+    .map_err(|e| format!("save folder: {e}"))?;
+    conn.execute(
+        "INSERT OR IGNORE INTO root_state(root_id, status) SELECT id, 'pending' FROM roots WHERE path = ?1",
+        params![path_text],
+    )
+    .map_err(|e| format!("save folder state: {e}"))?;
+    conn.query_row("SELECT id FROM roots WHERE path = ?1", params![path_text], |r| r.get(0))
+        .map_err(|e| format!("read folder id: {e}"))
+}
+
+pub fn remove_root(conn: &Connection, root_id: i64) -> Result<(), String> {
+    conn.execute("DELETE FROM files WHERE root_id = ?1", params![root_id])
+        .map_err(|e| format!("remove folder files: {e}"))?;
+    conn.execute("DELETE FROM roots WHERE id = ?1", params![root_id])
+        .map_err(|e| format!("remove folder: {e}"))?;
+    Ok(())
+}
+
+pub fn strip_verbatim(path: &str) -> String {
+    path.strip_prefix(r"\\?\").unwrap_or(path).to_string()
+}
+
+pub fn list_exclusions(conn: &Connection) -> Vec<String> {
+    let mut stmt = conn.prepare("SELECT pattern FROM exclusions ORDER BY pattern COLLATE NOCASE").unwrap();
+    let rows = stmt.query_map([], |r| r.get::<_, String>(0)).unwrap();
+    rows.filter_map(|r| r.ok()).collect()
+}
+
+pub fn add_exclusion(conn: &Connection, pattern: &str) -> Result<(), String> {
+    let clean = pattern.trim().trim_matches(['\\', '/', '"']);
+    if clean.is_empty() {
+        return Err("Exclusion is empty".into());
+    }
+    // Keep only the final component so exclusions cannot inject separators.
+    let name = clean.rsplit(['\\', '/']).next().unwrap_or(clean).to_lowercase();
+    conn.execute("INSERT OR IGNORE INTO exclusions(pattern, builtin) VALUES (?1, 0)", params![name])
+        .map_err(|e| format!("save exclusion: {e}"))?;
+    Ok(())
+}
+
+pub fn remove_exclusion(conn: &Connection, pattern: &str) -> Result<(), String> {
+    conn.execute("DELETE FROM exclusions WHERE pattern = ?1 COLLATE NOCASE", params![pattern.trim()])
+        .map_err(|e| format!("remove exclusion: {e}"))?;
+    Ok(())
+}
+
+#[derive(Debug, Clone)]
+pub struct AppRecord {
+    pub app_key: String,
+    pub name: String,
+    pub target_path: String,
+    pub shortcut_path: Option<String>,
+    pub arguments: String,
+    pub working_dir: Option<String>,
+    pub source: String,
+    pub icon_png: Option<Vec<u8>>,
+    pub can_elevate: bool,
+}
+
+pub fn sync_apps(conn: &mut Connection, apps: &[AppRecord]) -> Result<(), String> {
+    let existing: HashMap<String, (Option<Vec<u8>>, String)> = {
+        let mut stmt = conn
+            .prepare("SELECT app_key, icon_png, shortcut_path FROM apps")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    (r.get::<_, Option<Vec<u8>>>(1)?, r.get::<_, Option<String>>(2)?.unwrap_or_default()),
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        rows.filter_map(|r| r.ok()).collect()
+    };
+    let now = now_secs();
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let mut seen = HashSet::new();
+    for app in apps {
+        seen.insert(app.app_key.clone());
+        let icon = match &app.icon_png {
+            Some(blob) if !blob.is_empty() => Some(blob.clone()),
+            _ => existing.get(&app.app_key).and_then(|(blob, _)| blob.clone()),
+        };
+        tx.execute(
+            "INSERT INTO apps(app_key, name, name_lower, target_path, shortcut_path, arguments,
+                              working_dir, source, icon_png, can_elevate, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT(app_key) DO UPDATE SET
+               name = excluded.name, name_lower = excluded.name_lower,
+               target_path = excluded.target_path, shortcut_path = excluded.shortcut_path,
+               arguments = excluded.arguments, working_dir = excluded.working_dir,
+               source = excluded.source, icon_png = excluded.icon_png,
+               can_elevate = excluded.can_elevate, updated_at = excluded.updated_at",
+            params![
+                app.app_key,
+                app.name,
+                app.name.to_lowercase(),
+                app.target_path,
+                app.shortcut_path,
+                app.arguments,
+                app.working_dir,
+                app.source,
+                icon,
+                app.can_elevate as i64,
+                now
+            ],
+        )
+        .map_err(|e| format!("save app: {e}"))?;
+    }
+    let stale: Vec<String> = existing
+        .keys()
+        .filter(|k| !seen.contains(*k))
+        .cloned()
+        .collect();
+    for key in stale {
+        tx.execute("DELETE FROM apps WHERE app_key = ?1", params![key])
+            .map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[derive(Debug, Clone)]
+pub struct AppRow {
+    pub id: i64,
+    pub app_key: String,
+    pub name: String,
+    pub target_path: String,
+    pub shortcut_path: Option<String>,
+    pub arguments: String,
+    pub working_dir: Option<String>,
+    pub can_elevate: bool,
+    pub icon_png: Option<Vec<u8>>,
+}
+
+pub fn load_apps(conn: &Connection) -> Vec<AppRow> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, app_key, name, target_path, shortcut_path, arguments, working_dir,
+                    can_elevate, icon_png FROM apps ORDER BY name COLLATE NOCASE",
+        )
+        .unwrap();
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(AppRow {
+                id: r.get(0)?,
+                app_key: r.get(1)?,
+                name: r.get(2)?,
+                target_path: r.get(3)?,
+                shortcut_path: r.get(4)?,
+                arguments: r.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                working_dir: r.get(6)?,
+                can_elevate: r.get::<_, i64>(7)? != 0,
+                icon_png: r.get(8)?,
+            })
+        })
+        .unwrap();
+    rows.filter_map(|r| r.ok()).collect()
+}
+
+pub fn app_by_id(conn: &Connection, id: i64) -> Option<AppRow> {
+    conn.query_row(
+        "SELECT id, app_key, name, target_path, shortcut_path, arguments, working_dir,
+                can_elevate, icon_png FROM apps WHERE id = ?1",
+        params![id],
+        |r| {
+            Ok(AppRow {
+                id: r.get(0)?,
+                app_key: r.get(1)?,
+                name: r.get(2)?,
+                target_path: r.get(3)?,
+                shortcut_path: r.get(4)?,
+                arguments: r.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                working_dir: r.get(6)?,
+                can_elevate: r.get::<_, i64>(7)? != 0,
+                icon_png: r.get(8)?,
+            })
+        },
+    )
+    .optional()
+    .ok()
+    .flatten()
+}
+
+#[derive(Debug, Clone)]
+pub struct FileRecord {
+    pub root_id: i64,
+    pub path: String,
+    pub name: String,
+    pub dir: String,
+    pub ext: String,
+    pub kind: String,
+    pub category: String,
+    pub modified: i64,
+    pub size: i64,
+}
+
+fn modified_secs(meta: &std::fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+pub fn record_from_path(root_id: i64, path: &Path, meta: &std::fs::Metadata) -> Option<FileRecord> {
+    let is_dir = meta.is_dir();
+    let full = strip_verbatim(&path.to_string_lossy());
+    let name = path.file_name()?.to_string_lossy().to_string();
+    if name.is_empty() {
+        return None;
+    }
+    let dir = path
+        .parent()
+        .map(|p| strip_verbatim(&p.to_string_lossy()))
+        .unwrap_or_default();
+    let ext = if is_dir {
+        String::new()
+    } else {
+        path.extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_default()
+    };
+    let category = if is_dir {
+        "folder".to_string()
+    } else {
+        crate::search::query_parser::file_category(&ext).to_string()
+    };
+    Some(FileRecord {
+        root_id,
+        path: full,
+        name,
+        dir,
+        ext,
+        kind: if is_dir { "folder".into() } else { "file".into() },
+        category,
+        modified: modified_secs(meta),
+        size: if is_dir { 0 } else { meta.len().min(i64::MAX as u64) as i64 },
+    })
+}
+
+/// Insert or update one file, returning true when the row changed.
+pub fn upsert_file(conn: &Connection, rec: &FileRecord) -> Result<bool, String> {
+    let existing: Option<(i64, i64, String)> = conn
+        .query_row(
+            "SELECT id, modified, kind FROM files WHERE path = ?1",
+            params![rec.path],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    match existing {
+        Some((id, modified, kind)) if modified == rec.modified && kind == rec.kind => {
+            // Touch size/name in case a file changed without a timestamp change.
+            let changed = conn
+                .execute(
+                    "UPDATE files SET root_id=?1, name=?2, name_lower=?3, dir=?4, dir_lower=?5,
+                        ext=?6, category=?7, size=?8, modified=?9
+                     WHERE id=?10 AND (size != ?8 OR name != ?2 OR root_id != ?1)",
+                    params![
+                        rec.root_id,
+                        rec.name,
+                        rec.name.to_lowercase(),
+                        rec.dir,
+                        rec.dir.to_lowercase(),
+                        rec.ext,
+                        rec.category,
+                        rec.size,
+                        rec.modified,
+                        id
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+            Ok(changed > 0)
+        }
+        Some((id, _, _)) => {
+            conn.execute(
+                "UPDATE files SET root_id=?1, name=?2, name_lower=?3, dir=?4, dir_lower=?5,
+                    ext=?6, kind=?7, category=?8, modified=?9, size=?10, indexed_at=?11
+                 WHERE id=?12",
+                params![
+                    rec.root_id,
+                    rec.name,
+                    rec.name.to_lowercase(),
+                    rec.dir,
+                    rec.dir.to_lowercase(),
+                    rec.ext,
+                    rec.kind,
+                    rec.category,
+                    rec.modified,
+                    rec.size,
+                    now_secs(),
+                    id
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(true)
+        }
+        None => {
+            conn.execute(
+                "INSERT INTO files(root_id, path, name, name_lower, dir, dir_lower, ext, kind,
+                                   category, modified, size, indexed_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                params![
+                    rec.root_id,
+                    rec.path,
+                    rec.name,
+                    rec.name.to_lowercase(),
+                    rec.dir,
+                    rec.dir.to_lowercase(),
+                    rec.ext,
+                    rec.kind,
+                    rec.category,
+                    rec.modified,
+                    rec.size,
+                    now_secs()
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(true)
+        }
+    }
+}
+
+/// Update an indexed file/folder after a successful filesystem rename.
+pub fn rename_file_path(conn: &Connection, old_path: &str, new_path: &str) -> Result<(), String> {
+    let root_id: Option<i64> = conn
+        .query_row(
+            "SELECT root_id FROM files WHERE path = ?1",
+            params![old_path],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let is_dir = Path::new(new_path).is_dir();
+    let rec = if let Some(meta) = std::fs::metadata(new_path).ok() {
+        record_from_path(root_id.unwrap_or(0), Path::new(new_path), &meta)
+    } else {
+        None
+    };
+    let Some(rec) = rec else {
+        return Err("could not read renamed item".into());
+    };
+    if let Some(root_id) = root_id {
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        if is_dir {
+            // Update descendants first (prefix stored with original casing).
+            let prefix_old = format!("{old_path}\\%");
+            // Fetch and update each descendant path.
+            let descendants: Vec<(i64, String)> = {
+                let esc = old_path.replace('%', "\\%").replace('_', "\\_");
+                let pattern = format!("{esc}\\%");
+                let mut stmt = tx
+                    .prepare("SELECT id, path FROM files WHERE path LIKE ?1 ESCAPE '\\'")
+                    .map_err(|e| e.to_string())?;
+                let rows = stmt
+                    .query_map(params![pattern], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+                    .map_err(|e| e.to_string())?;
+                rows.filter_map(|r| r.ok()).collect()
+            };
+            for (id, old_desc) in descendants {
+                let suffix = old_desc.get(old_path.len()..).unwrap_or("");
+                let new_desc = format!("{new_path}{suffix}");
+                let p = Path::new(&new_desc);
+                let dir = p
+                    .parent()
+                    .map(|d| strip_verbatim(&d.to_string_lossy()))
+                    .unwrap_or_default();
+                let name = p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                tx.execute(
+                    "UPDATE files SET path=?1, name=?2, name_lower=?3, dir=?4, dir_lower=?5 WHERE id=?6",
+                    params![new_desc, name, name.to_lowercase(), dir, dir.to_lowercase(), id],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        tx.execute(
+            "UPDATE files SET path=?1, name=?2, name_lower=?3, dir=?4, dir_lower=?5,
+                ext=?6, kind=?7, category=?8, modified=?9, size=?10, indexed_at=?11
+             WHERE path=?12",
+            params![
+                rec.path,
+                rec.name,
+                rec.name.to_lowercase(),
+                rec.dir,
+                rec.dir.to_lowercase(),
+                rec.ext,
+                rec.kind,
+                rec.category,
+                rec.modified,
+                rec.size,
+                now_secs(),
+                old_path
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        // Root id stays the same; keep it explicitly in case the row was absent.
+        tx.execute(
+            "UPDATE files SET root_id = ?1 WHERE path = ?2",
+            params![root_id, rec.path],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.execute(
+            "UPDATE usage SET item_key = ?1, label = ?2, target = ?3
+             WHERE item_key = ?4",
+            params![
+                format!("file:{}", new_path.to_lowercase()),
+                rec.name,
+                new_path,
+                format!("file:{}", old_path.to_lowercase())
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+pub fn delete_file_exact(conn: &Connection, path: &str) -> Result<(), String> {
+    conn.execute("DELETE FROM files WHERE path = ?1", params![path])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn delete_file_prefix(conn: &Connection, path: &str) -> Result<(), String> {
+    let escaped = path.replace('%', "\\%").replace('_', "\\_");
+    let prefix = format!("{escaped}\\%");
+    conn.execute(
+        "DELETE FROM files WHERE path = ?1 OR path LIKE ?2 ESCAPE '\\'",
+        params![path, prefix],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[derive(Debug, Clone)]
+pub struct FileRow {
+    pub id: i64,
+    pub path: String,
+    pub name: String,
+    pub dir: String,
+    pub ext: String,
+    pub kind: String,
+    pub category: String,
+    pub modified: i64,
+    pub size: i64,
+}
+
+pub fn load_root_files(conn: &Connection, root_id: i64) -> HashMap<String, FileRow> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, path, name, dir, ext, kind, category, modified, size
+             FROM files WHERE root_id = ?1",
+        )
+        .unwrap();
+    let rows = stmt
+        .query_map(params![root_id], |r| {
+            Ok(FileRow {
+                id: r.get(0)?,
+                path: r.get(1)?,
+                name: r.get(2)?,
+                dir: r.get(3)?,
+                ext: r.get(4)?,
+                kind: r.get(5)?,
+                category: r.get(6)?,
+                modified: r.get(7)?,
+                size: r.get(8)?,
+            })
+        })
+        .unwrap();
+    rows.filter_map(|r| r.ok())
+        .map(|f| (f.path.to_lowercase(), f))
+        .collect()
+}
+
+/// Apply a reconcile diff for one root inside a single transaction.
+/// Returns (inserted+updated, deleted, renamed, total_in_index).
+pub fn apply_root_diff(
+    conn: &mut Connection,
+    root_id: i64,
+    seen: &[FileRecord],
+) -> Result<(usize, usize, usize, i64), String> {
+    let existing = load_root_files(conn, root_id);
+    let mut seen_keys: HashSet<String> = HashSet::with_capacity(seen.len());
+    let mut added: Vec<&FileRecord> = Vec::new();
+    let mut updated: Vec<&FileRecord> = Vec::new();
+    for rec in seen {
+        let key = rec.path.to_lowercase();
+        seen_keys.insert(key.clone());
+        match existing.get(&key) {
+            None => added.push(rec),
+            Some(old) => {
+                if old.modified != rec.modified
+                    || old.size != rec.size
+                    || old.kind != rec.kind
+                    || old.name != rec.name
+                    || old.dir != rec.dir
+                    || old.ext != rec.ext
+                    || old.category != rec.category
+                {
+                    updated.push(rec);
+                }
+            }
+        }
+    }
+    let mut removed: Vec<&FileRow> = existing
+        .iter()
+        .filter(|(k, _)| !seen_keys.contains(*k))
+        .map(|(_, row)| row)
+        .collect();
+
+    // Rename detection: pair removed and added entries with identical size and
+    // modification time. The row id (and usage key) is preserved.
+    let mut renames: Vec<(&FileRow, &FileRecord)> = Vec::new();
+    let mut used_added: HashSet<usize> = HashSet::new();
+    let mut used_removed: HashSet<usize> = HashSet::new();
+    for (ri, old) in removed.iter().enumerate() {
+        if old.kind != "file" {
+            continue;
+        }
+        if let Some((ai, new)) = added.iter().enumerate().find(|(ai, new)| {
+            !used_added.contains(ai)
+                && new.kind == old.kind
+                && new.size == old.size
+                && old.size > 0
+                && new.modified == old.modified
+                && new.name != old.name
+        }) {
+            used_added.insert(ai);
+            used_removed.insert(ri);
+            renames.push((old, new));
+        }
+    }
+    let added: Vec<&FileRecord> = added
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| !used_added.contains(i))
+        .map(|(_, r)| r)
+        .collect();
+    let removed: Vec<&FileRow> = removed
+        .drain(..)
+        .enumerate()
+        .filter(|(i, _)| !used_removed.contains(i))
+        .map(|(_, r)| r)
+        .collect();
+
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let now = now_secs();
+    for rec in &added {
+        tx.execute(
+            "INSERT INTO files(root_id, path, name, name_lower, dir, dir_lower, ext, kind,
+                               category, modified, size, indexed_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             ON CONFLICT(path) DO UPDATE SET
+               root_id=excluded.root_id, name=excluded.name, name_lower=excluded.name_lower,
+               dir=excluded.dir, dir_lower=excluded.dir_lower, ext=excluded.ext,
+               kind=excluded.kind, category=excluded.category, modified=excluded.modified,
+               size=excluded.size, indexed_at=excluded.indexed_at",
+            params![
+                rec.root_id,
+                rec.path,
+                rec.name,
+                rec.name.to_lowercase(),
+                rec.dir,
+                rec.dir.to_lowercase(),
+                rec.ext,
+                rec.kind,
+                rec.category,
+                rec.modified,
+                rec.size,
+                now
+            ],
+        )
+        .map_err(|e| format!("insert file: {e}"))?;
+    }
+    for rec in &updated {
+        tx.execute(
+            "UPDATE files SET root_id=?1, name=?2, name_lower=?3, dir=?4, dir_lower=?5,
+                ext=?6, category=?7, modified=?8, size=?9, indexed_at=?10
+             WHERE path=?11",
+            params![
+                rec.root_id,
+                rec.name,
+                rec.name.to_lowercase(),
+                rec.dir,
+                rec.dir.to_lowercase(),
+                rec.ext,
+                rec.category,
+                rec.modified,
+                rec.size,
+                now,
+                rec.path
+            ],
+        )
+        .map_err(|e| format!("update file: {e}"))?;
+    }
+    for old in &removed {
+        tx.execute("DELETE FROM files WHERE id = ?1", params![old.id])
+            .map_err(|e| format!("delete file: {e}"))?;
+    }
+    for (old, new) in &renames {
+        tx.execute(
+            "UPDATE files SET path=?1, name=?2, name_lower=?3, dir=?4, dir_lower=?5,
+                ext=?6, category=?7, modified=?8, size=?9, indexed_at=?10
+             WHERE id=?11",
+            params![
+                new.path,
+                new.name,
+                new.name.to_lowercase(),
+                new.dir,
+                new.dir.to_lowercase(),
+                new.ext,
+                new.category,
+                new.modified,
+                new.size,
+                now,
+                old.id
+            ],
+        )
+        .map_err(|e| format!("rename file: {e}"))?;
+        // Keep usage attached to the same file after a rename.
+        let _ = tx.execute(
+            "UPDATE usage SET item_key = ?1, label = ?2, target = ?3
+             WHERE item_key = ?4 AND kind = 'file'",
+            params![
+                format!("file:{}", new.path.to_lowercase()),
+                new.name,
+                new.path,
+                format!("file:{}", old.path.to_lowercase())
+            ],
+        );
+    }
+    let total: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM files WHERE root_id = ?1",
+            params![root_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    tx.execute(
+        "UPDATE root_state SET indexed_count = ?1 WHERE root_id = ?2",
+        params![total, root_id],
+    )
+    .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok((added.len() + updated.len(), removed.len(), renames.len(), total))
+}
+
+pub fn set_root_status(
+    conn: &Connection,
+    root_id: i64,
+    status: &str,
+    started: Option<i64>,
+    completed: Option<i64>,
+) -> Result<(), String> {
+    conn.execute(
+        "UPDATE root_state SET status = ?1,
+            last_scan_started = COALESCE(?2, last_scan_started),
+            last_scan_completed = COALESCE(?3, last_scan_completed)
+         WHERE root_id = ?4",
+        params![status, started, completed, root_id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn set_root_count(conn: &Connection, root_id: i64, count: i64) {
+    let _ = conn.execute(
+        "UPDATE root_state SET indexed_count = ?1 WHERE root_id = ?2",
+        params![count, root_id],
+    );
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageRow {
+    pub item_key: String,
+    pub kind: String,
+    pub label: String,
+    pub target: String,
+    pub count: i64,
+    pub last_used: i64,
+}
+
+pub fn record_usage(
+    conn: &Connection,
+    item_key: &str,
+    kind: &str,
+    label: &str,
+    target: &str,
+) -> Result<(), String> {
+    conn.execute(
+        "INSERT INTO usage(item_key, kind, label, target, count, last_used)
+         VALUES (?1, ?2, ?3, ?4, 1, ?5)
+         ON CONFLICT(item_key) DO UPDATE SET
+           count = count + 1, last_used = excluded.last_used,
+           label = excluded.label, target = excluded.target",
+        params![item_key, kind, label, target, now_secs()],
+    )
+    .map_err(|e| format!("record usage: {e}"))?;
+    Ok(())
+}
+
+pub fn clear_usage(conn: &Connection) -> Result<(), String> {
+    conn.execute("DELETE FROM usage", [])
+        .map_err(|e| format!("clear usage: {e}"))?;
+    Ok(())
+}
+
+pub fn usage_map(conn: &Connection) -> HashMap<String, (i64, i64)> {
+    let mut stmt = conn
+        .prepare("SELECT item_key, count, last_used FROM usage")
+        .unwrap();
+    let rows = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))))
+        .unwrap();
+    rows.filter_map(|r| r.ok()).collect()
+}
+
+pub fn usage_contains(conn: &Connection, item_key: &str) -> bool {
+    conn.query_row(
+        "SELECT 1 FROM usage WHERE item_key = ?1",
+        params![item_key],
+        |_| Ok(()),
+    )
+    .optional()
+    .ok()
+    .flatten()
+    .is_some()
+}
+
+/// Most recently used items across one or more usage kinds (for example
+/// `["file", "folder"]`), newest first.
+pub fn usage_items(conn: &Connection, kinds: &[&str], limit: i64) -> Vec<UsageRow> {
+    let mut out = Vec::new();
+    for kind in kinds {
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT item_key, kind, label, target, count, last_used FROM usage
+             WHERE kind = ?1 ORDER BY last_used DESC LIMIT ?2",
+        ) else {
+            continue;
+        };
+        let Ok(rows) = stmt.query_map(params![kind, limit], |r| {
+            Ok(UsageRow {
+                item_key: r.get(0)?,
+                kind: r.get(1)?,
+                label: r.get(2)?,
+                target: r.get(3)?,
+                count: r.get(4)?,
+                last_used: r.get(5)?,
+            })
+        }) else {
+            continue;
+        };
+        out.extend(rows.filter_map(|r| r.ok()));
+    }
+    out.sort_by(|a, b| b.last_used.cmp(&a.last_used));
+    out.truncate(limit.max(0) as usize);
+    out
+}

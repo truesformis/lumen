@@ -1,0 +1,263 @@
+//! Ranking is pure and independent from SQLite. Higher scores win.
+//!
+//! Tiers: exact name > prefix > word prefix > substring > fuzzy similarity.
+//! Applications receive a small relevance bonus over files; usage frequency
+//! and last-used timestamps add bounded boosts so favorites rise over time
+//! without beating a clearly better textual match.
+
+use super::query_parser::ParsedQuery;
+
+const APP_BASE: f64 = 70.0;
+const FILE_BASE: f64 = 0.0;
+const EXACT: f64 = 1000.0;
+const PREFIX: f64 = 820.0;
+const WORD_PREFIX: f64 = 720.0;
+const CONTAINS: f64 = 560.0;
+const PATH_CONTAINS: f64 = 250.0;
+const FUZZY_MAX: f64 = 430.0;
+
+pub fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Optimal string alignment distance (Levenshtein + adjacent transposition).
+pub fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let (n, m) = (a.len(), b.len());
+    if n == 0 {
+        return m;
+    }
+    if m == 0 {
+        return n;
+    }
+    let mut prev2 = vec![0usize; m + 1];
+    let mut prev: Vec<usize> = (0..=m).collect();
+    let mut cur = vec![0usize; m + 1];
+    for i in 1..=n {
+        cur[0] = i;
+        for j in 1..=m {
+            let cost = if a[i - 1] == b[j - 1] { 0 } else { 1 };
+            let mut value = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                value = value.min(prev2[j - 2] + 1);
+            }
+            cur[j] = value;
+        }
+        std::mem::swap(&mut prev2, &mut prev);
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[m]
+}
+
+fn fuzzy_score(term: &str, text: &str) -> Option<f64> {
+    if term.chars().count() < 3 {
+        return None;
+    }
+    let words: Vec<&str> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 2)
+        .collect();
+    let mut best: Option<f64> = None;
+    for word in words {
+        let distance = edit_distance(term, word);
+        let max_allowed = match term.chars().count() {
+            3..=4 => 1,
+            5..=7 => 2,
+            _ => 3,
+        };
+        if distance <= max_allowed {
+            let similarity = 1.0 - distance as f64 / word.chars().count().max(term.chars().count()) as f64;
+            let score = FUZZY_MAX * similarity.max(0.35);
+            if best.map_or(true, |b| score > b) {
+                best = Some(score);
+            }
+        }
+    }
+    best
+}
+
+/// Match quality of one term against a name (0..=1 factor applied to tier).
+fn term_match(term: &str, name: &str, name_words: &[&str], allow_fuzzy: bool) -> Option<f64> {
+    if name == term {
+        return Some(EXACT);
+    }
+    if name.starts_with(term) {
+        // Slightly prefer shorter names for prefix matches.
+        let extra = (name.len() - term.len()) as f64;
+        return Some(PREFIX - (extra * 0.6).min(45.0));
+    }
+    if name_words.iter().any(|w| *w == term) {
+        return Some(PREFIX + 20.0);
+    }
+    if name_words.iter().any(|w| w.starts_with(term)) {
+        return Some(WORD_PREFIX);
+    }
+    if let Some(pos) = name.find(term) {
+        return Some(CONTAINS - (pos as f64 * 0.8).min(60.0));
+    }
+    if allow_fuzzy {
+        if let Some(score) = fuzzy_score(term, name) {
+            return Some(score);
+        }
+        // Subsequence match only for short abbreviations (e.g. "vsc" ->
+        // "visual studio code"). Longer loose subsequences match many
+        // unrelated file names and flood typo searches with noise.
+        let term_len = term.chars().count();
+        if (3..=4).contains(&term_len) {
+            let mut chars = name.chars();
+            let mut matched = true;
+            for ch in term.chars() {
+                if chars.by_ref().any(|c| c == ch) {
+                    continue;
+                }
+                matched = false;
+                break;
+            }
+            if matched {
+                return Some(300.0);
+            }
+        }
+        // Compact acronym match ("vscode", from word initials).
+        if name_words.len() > 1 {
+            let initials: String = name_words.iter().filter_map(|w| w.chars().next()).collect();
+            if initials.starts_with(term) {
+                return Some(320.0);
+            }
+        }
+    }
+    None
+}
+
+fn usage_boost(count: i64, last_used: i64, now: i64) -> f64 {
+    if count <= 0 || last_used <= 0 {
+        return 0.0;
+    }
+    let freq = (count.min(20) as f64).ln_1p() * 9.0;
+    let age_days = ((now - last_used).max(0) as f64) / 86400.0;
+    let recency = 26.0 * (-age_days / 14.0).exp();
+    freq + recency
+}
+
+fn modified_boost(modified: i64, now: i64) -> f64 {
+    if modified <= 0 {
+        return 0.0;
+    }
+    let age_days = ((now - modified).max(0) as f64) / 86400.0;
+    let boost = 22.0 * (-age_days / 30.0).exp();
+    boost
+}
+
+pub struct ScoreInput<'a> {
+    pub name: &'a str,
+    pub is_dir: bool,
+    pub is_app: bool,
+    pub dir: &'a str,
+    pub modified: i64,
+    pub usage_count: i64,
+    pub last_used: i64,
+}
+
+/// Returns `None` when the candidate does not satisfy all query terms.
+pub fn score(input: &ScoreInput<'_>, parsed: &ParsedQuery, now: i64) -> Option<f64> {
+    let name = input.name.to_lowercase();
+    let name_clean = name.strip_suffix(".exe").unwrap_or(&name).to_string();
+    let dir = input.dir.to_lowercase();
+    let phrase = parsed.terms.join(" ");
+    let name_words: Vec<&str> = name_clean
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+
+    let mut total = 0.0;
+    if parsed.terms.is_empty() {
+        // Filter-only queries: recent-modified ordering dominates.
+        total += 100.0;
+    } else {
+        // Whole-phrase bonus on the full (joined) query.
+        let phrase_score = if parsed.terms.len() > 1 {
+            term_match(&phrase, &name_clean, &name_words, false)
+        } else {
+            None
+        };
+        let mut term_total = 0.0;
+        for term in &parsed.terms {
+            let in_name = term_match(term, &name_clean, &name_words, true);
+            let in_dir = if dir.contains(term.as_str()) {
+                Some(PATH_CONTAINS)
+            } else {
+                None
+            };
+            let best = match (in_name, in_dir) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            };
+            term_total += best?;
+        }
+        total += term_total / parsed.terms.len() as f64;
+        if let Some(bonus) = phrase_score {
+            total += bonus * 0.35;
+        }
+    }
+
+    // Directory (folder) searches rank a bit below files with the same match.
+    if input.is_dir {
+        total -= 18.0;
+    }
+    if input.is_app {
+        total += APP_BASE;
+    } else {
+        total += FILE_BASE;
+    }
+    total += usage_boost(input.usage_count, input.last_used, now);
+    if parsed.recent.is_some() || parsed.terms.is_empty() {
+        total += modified_boost(input.modified, now);
+    }
+    // Tiny tie-breaker preferring shorter names.
+    total -= name.len() as f64 * 0.01;
+    Some(total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::search::query_parser::parse;
+
+    fn input<'a>(name: &'a str, is_app: bool) -> ScoreInput<'a> {
+        ScoreInput {
+            name,
+            is_dir: false,
+            is_app,
+            dir: r"C:\Users\me\Documents",
+            modified: 0,
+            usage_count: 0,
+            last_used: 0,
+        }
+    }
+
+    #[test]
+    fn exact_beats_prefix_beats_fuzzy() {
+        let q = parse("chrome");
+        let exact = score(&input("chrome", true), &q, 1_000_000).unwrap();
+        let prefix = score(&input("google chrome", true), &q, 1_000_000).unwrap();
+        let fuzzy = score(&input("chorme", true), &q, 1_000_000).unwrap();
+        assert!(exact > prefix);
+        assert!(exact > fuzzy && prefix > fuzzy);
+        let app = score(&input("google chrome", true), &q, 1_000_000).unwrap();
+        let file = score(&input("chrome-notes.txt", false), &q, 1_000_000).unwrap();
+        assert!(app > file);
+    }
+
+    #[test]
+    fn typo_matches() {
+        let q = parse("notpad");
+        assert!(score(&input("Notepad", true), &q, 1_000_000).is_some());
+        let q = parse("calcul");
+        assert!(score(&input("Calculator", true), &q, 1_000_000).is_some());
+    }
+}
