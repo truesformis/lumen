@@ -1,5 +1,5 @@
 import { LayoutGroup } from "framer-motion";
-import { memo, useRef } from "react";
+import { memo, useEffect, useRef } from "react";
 
 import type { DisplayResult, ResultSection } from "../types";
 import { ResultItem } from "./ResultItem";
@@ -10,6 +10,10 @@ interface SearchResultsProps {
   highlightTerms: string[];
   onSelect: (index: number) => void;
   onOpen: (result: DisplayResult) => void;
+  /** Compact scrolling list while Quick Look is open. */
+  compact?: boolean;
+  /** Hover-to-select is paused while Quick Look shows a fixed item. */
+  interactive?: boolean;
 }
 
 /**
@@ -22,8 +26,26 @@ export const SearchResults = memo(function SearchResults({
   highlightTerms,
   onSelect,
   onOpen,
+  compact = false,
+  interactive = true,
 }: SearchResultsProps) {
   const lastPointer = useRef<{ x: number; y: number } | null>(null);
+  const selectedResult =
+    sections.flatMap((section) => section.results).find(
+      (result) => result.index === selectedIndex,
+    ) ?? null;
+
+  // In compact mode the list scrolls; keep the highlighted row in view.
+  useEffect(() => {
+    if (!compact || !selectedResult) {
+      return;
+    }
+    const frame = window.requestAnimationFrame(() => {
+      const row = document.getElementById(`lumen-result-${selectedResult.id}`);
+      row?.scrollIntoView({ block: "nearest" });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [compact, selectedIndex, selectedResult?.id]);
 
   return (
     <div
@@ -36,6 +58,9 @@ export const SearchResults = memo(function SearchResults({
         lastPointer.current = null;
       }}
       onMouseMove={(event) => {
+        if (!interactive) {
+          return;
+        }
         // Follow the pointer only on real mouse movement. Chromium can emit a
         // synthetic mousemove when the window grows under a still cursor, so
         // compare screen coordinates: they change only when the pointer moves.

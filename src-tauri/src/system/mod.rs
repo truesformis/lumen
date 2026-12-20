@@ -550,6 +550,64 @@ mod platform {
             .map(|p| p.to_string_lossy().to_string())
     }
 
+    /// Take ownership of a GDI bitmap, read it as top-down RGBA pixels and
+    /// release the native handle. Used for Windows shell video thumbnails.
+    pub fn take_hbitmap_rgba(hbitmap: *mut std::ffi::c_void) -> Option<(u32, u32, Vec<u8>)> {
+        if hbitmap.is_null() {
+            return None;
+        }
+        unsafe {
+            let mut bitmap: BITMAP = zeroed();
+            let ok = GetObjectW(
+                hbitmap as HGDIOBJ,
+                size_of::<BITMAP>() as i32,
+                &mut bitmap as *mut BITMAP as *mut std::ffi::c_void,
+            );
+            let width = bitmap.bmWidth;
+            let height = bitmap.bmHeight.abs();
+            let result = (|| {
+                if ok == 0 || width <= 0 || height <= 0 || width > 4096 || height > 4096 {
+                    return None;
+                }
+                let dc = CreateCompatibleDC(ptr::null_mut());
+                if dc.is_null() {
+                    return None;
+                }
+                let mut bmi: BITMAPINFO = zeroed();
+                bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+                bmi.bmiHeader.biWidth = width;
+                bmi.bmiHeader.biHeight = -height; // top-down
+                bmi.bmiHeader.biPlanes = 1;
+                bmi.bmiHeader.biBitCount = 32;
+                bmi.bmiHeader.biCompression = DIB_RGB_COLORS;
+                let mut bgra = vec![0u8; (width * height * 4) as usize];
+                let lines = GetDIBits(
+                    dc,
+                    hbitmap as HGDIOBJ,
+                    0,
+                    height as u32,
+                    bgra.as_mut_ptr() as *mut std::ffi::c_void,
+                    &mut bmi,
+                    DIB_RGB_COLORS,
+                );
+                DeleteDC(dc);
+                if lines == 0 {
+                    return None;
+                }
+                let has_alpha = bgra.chunks_exact(4).any(|px| px[3] != 0);
+                let mut rgba = Vec::with_capacity(bgra.len());
+                for px in bgra.chunks_exact(4) {
+                    let (b, g, r, a) = (px[0], px[1], px[2], px[3]);
+                    let alpha = if has_alpha { a } else { 255 };
+                    rgba.extend_from_slice(&[r, g, b, alpha]);
+                }
+                Some((width as u32, height as u32, rgba))
+            })();
+            DeleteObject(hbitmap as HGDIOBJ);
+            result
+        }
+    }
+
     /// Keep background indexing polite so typing and apps stay responsive.
     pub fn lower_thread_priority() {
         unsafe {
@@ -564,4 +622,5 @@ pub use platform::{
     display_for_window, display_under_cursor, extract_icon_png, hide_from_taskbar,
     lower_thread_priority, open_executable, open_shortcut, pick_folder_dialog,
     prefer_round_corners, recycle_path, reveal_in_explorer, shell_open, strip_native_caption,
+    take_hbitmap_rgba,
 };

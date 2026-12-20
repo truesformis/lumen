@@ -2,6 +2,7 @@ mod commands;
 mod database;
 mod hotkeys;
 mod indexing;
+mod quicklook;
 mod search;
 mod system;
 mod window;
@@ -26,6 +27,7 @@ pub fn run() {
         .plugin(hotkeys::plugin())
         .manage(window::AppState::default())
         .manage(hotkeys::HotkeyState::default())
+        .manage(Arc::new(quicklook::QuickLookService::new()))
         .invoke_handler(tauri::generate_handler![
             commands::resize_window,
             commands::hide_window,
@@ -51,6 +53,7 @@ pub fn run() {
             commands::files::copy_file,
             commands::files::rename_file,
             commands::files::delete_file,
+            commands::quicklook::quicklook_preview,
         ])
         .setup(|app| {
             let window = app

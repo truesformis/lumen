@@ -153,3 +153,111 @@ export interface ToastMessage {
   tone: "info" | "warning";
   text: string;
 }
+
+export type QuickLookKind =
+  | "image"
+  | "pdf"
+  | "video"
+  | "audio"
+  | "text"
+  | "docx"
+  | "folder"
+  | "unsupported";
+
+export interface QuickLookImageData {
+  type: "image";
+  width: number;
+  height: number;
+  mime: string;
+  dataUrl: string;
+}
+
+export interface QuickLookPdfData {
+  type: "pdf";
+  pageCount: number;
+  pageWidth: number;
+  pageHeight: number;
+  dataUrl: string;
+}
+
+export interface QuickLookVideoData {
+  type: "video";
+  width: number | null;
+  height: number | null;
+  durationMs: number | null;
+  thumbnailDataUrl: string | null;
+}
+
+export interface QuickLookAudioData {
+  type: "audio";
+  title: string | null;
+  artist: string | null;
+  album: string | null;
+  durationMs: number | null;
+  bitrateKbps: number | null;
+  sampleRateHz: number | null;
+  channels: number | null;
+  coverDataUrl: string | null;
+}
+
+export interface QuickLookTextData {
+  type: "text";
+  language: string;
+  content: string;
+  linesShown: number;
+  truncated: boolean;
+}
+
+export interface QuickLookDocxData {
+  type: "docx";
+  paragraphs: string[];
+  truncated: boolean;
+}
+
+export interface QuickLookFolderItem {
+  name: string;
+  kind: "file" | "folder" | string;
+  extension: string;
+  size: number;
+  category: string;
+}
+
+export interface QuickLookFolderData {
+  type: "folder";
+  fileCount: number;
+  folderCount: number;
+  totalFiles: number;
+  totalFolders: number;
+  totalSize: number;
+  items: QuickLookFolderItem[];
+  contentsLimited: boolean;
+}
+
+export interface QuickLookUnsupportedData {
+  type: "unsupported";
+}
+
+export type QuickLookData =
+  | QuickLookImageData
+  | QuickLookPdfData
+  | QuickLookVideoData
+  | QuickLookAudioData
+  | QuickLookTextData
+  | QuickLookDocxData
+  | QuickLookFolderData
+  | QuickLookUnsupportedData;
+
+export interface QuickLookPreview {
+  path: string;
+  name: string;
+  extension: string;
+  size: number;
+  modified: number;
+  kind: QuickLookKind;
+  data: QuickLookData;
+}
+
+export interface QuickLookError {
+  code: string;
+  message: string;
+}

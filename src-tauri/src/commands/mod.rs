@@ -3,6 +3,7 @@
 pub mod applications;
 pub mod files;
 pub mod indexing;
+pub mod quicklook;
 pub mod search;
 
 use std::path::Path;

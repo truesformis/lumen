@@ -15,6 +15,7 @@ Lumen opens from a global keyboard shortcut, searches installed applications and
 - **Fuzzy matching** — tolerates typos and abbreviations (for example `notpad` finds Notepad).
 - **Intelligent ranking** — exact, prefix, partial and fuzzy matches, with usage frequency and recency boosts.
 - **Query filters** — `pdf biology`, `jpg island`, `type:image`, `ext:docx`, `folder:downloads`, `recent:apps`, `recent:files`, `recent:modified`.
+- **Quick Look previews** — press `Space` on a selected file or folder to preview it in place. Images, PDF first pages (with zoom), video thumbnails with duration and resolution, audio cards with tags and cover art, text files, Word documents (`.docx`) and folder contents are supported. Press `Esc` to return to the results and `Enter` to open the item normally. Other file types show a clear fallback card with Open and Show in folder.
 - **File management actions** — open, show in folder, copy path, copy file, rename and delete to the Recycle Bin (with confirmation). Applications can be opened, run as administrator and located on disk.
 - **Local usage history** — launch counts improve ranking and can be cleared in the settings panel.
 - **Web search shortcuts** — Google, YouTube, Wikipedia and GitHub rows for the current query.
@@ -71,15 +72,16 @@ Lumen stores its index and usage history at `%APPDATA%\com.lumen.launcher\lumen.
 
 ### Frontend (`src/`)
 
-React and TypeScript UI. `App.tsx` coordinates the search bar, grouped results, action bar, dialogs, toasts and the settings panel. `features/search/` holds debounced search, highlighting and loading/empty states; `features/actions/` holds quick actions and the rename/delete dialogs; `features/settings/` holds index and history settings. `services/` wraps Tauri commands and events. Results appear progressively: web rows render immediately while local rows come from SQLite.
+React and TypeScript UI. `App.tsx` coordinates the search bar, grouped results, action bar, dialogs, toasts and the settings panel. `features/search/` holds debounced search, highlighting and loading/empty states; `features/actions/` holds quick actions and the rename/delete dialogs; `features/settings/` holds index and history settings; `features/quicklook/` holds the Quick Look panel, the preview component for each file type and its loading logic. `services/` wraps Tauri commands and events. Results appear progressively: web rows render immediately while local rows come from SQLite.
 
 ### Rust backend (`src-tauri/src/`)
 
 - `lib.rs`, `window/`, `hotkeys/` — app bootstrap, frameless acrylic window, global `Alt+Space` shortcut and single-instance behaviour.
-- `commands/` — Tauri commands for search, indexing, applications and file actions.
+- `commands/` — Tauri commands for search, indexing, applications, file actions and Quick Look previews.
 - `search/` — query parser, candidate retrieval, pure ranking module and fuzzy matching, kept separate from SQLite.
 - `database/` — SQLite schema, migrations and repository helpers.
 - `indexing/` — background index worker, directory scanner, filesystem watcher (`notify`, debounced), application discovery and icon extraction.
+- `quicklook/` — Quick Look preview builders for images, PDF, video, audio, text, DOCX and folders, with a bounded in-memory cache, request cancellation and Windows shell thumbnail extraction. Quick Look accepts only files and folders that are already in the index.
 - `system/` — Windows shell helpers: launching, clipboard, Recycle Bin, folder picker and icon extraction.
 
 ### Database
@@ -94,7 +96,6 @@ The background worker scans only the configured roots (default: Desktop, Documen
 
 The following features are planned and are **not implemented yet**:
 
-- Quick Look previews.
 - Full-text document search (search inside file contents).
 - Clipboard history.
 - Advanced actions.
@@ -102,4 +103,4 @@ The following features are planned and are **not implemented yet**:
 
 ## Project Status
 
-Milestone 2 is complete: application discovery, the persistent file and folder index, query filters, ranking, quick actions, local usage history and the settings panel work in the native Windows app.
+Milestone 3 is complete: Quick Look previews open with `Space` from the search results and work alongside application discovery, the persistent file and folder index, query filters, ranking, quick actions, local usage history and the settings panel in the native Windows app.

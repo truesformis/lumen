@@ -8,12 +8,24 @@ interface KeyboardNavigationOptions {
   onSelectIndex: (index: number) => void;
   onActivate: () => void;
   onEscape: () => void;
+  /** True while the Quick Look preview is open. */
+  quickLookOpen?: boolean;
+  /** True when the selected result can open in Quick Look. */
+  canPreviewSelected?: boolean;
+  /** Open or close Quick Look (SPACE). */
+  onToggleQuickLook?: () => void;
+  /** Close Quick Look only (ESC while it is open). */
+  onCloseQuickLook?: () => void;
 }
 
 /**
  * Global keyboard behaviour for Lumen. Attached to the window so navigation
  * works while the search input owns focus, and so Ctrl+A still selects the
  * query even if focus was lost to the page chrome.
+ *
+ * Quick Look: SPACE opens the preview for the selected file or folder and ESC
+ * closes it. While the preview is open, arrow keys are paused so the selection
+ * stays in sync with the preview; ENTER opens the file normally.
  */
 export function useKeyboardNavigation({
   active,
@@ -23,6 +35,10 @@ export function useKeyboardNavigation({
   onSelectIndex,
   onActivate,
   onEscape,
+  quickLookOpen = false,
+  canPreviewSelected = false,
+  onToggleQuickLook,
+  onCloseQuickLook,
 }: KeyboardNavigationOptions): void {
   useEffect(() => {
     if (!active) {
@@ -40,10 +56,16 @@ export function useKeyboardNavigation({
       }
 
       const key = event.key;
+      const target = event.target as HTMLElement | null;
+      const onButton = target?.tagName === "BUTTON";
 
       if (key === "Escape") {
         event.preventDefault();
-        onEscape();
+        if (quickLookOpen) {
+          onCloseQuickLook?.();
+        } else {
+          onEscape();
+        }
         return;
       }
 
@@ -67,9 +89,28 @@ export function useKeyboardNavigation({
         return;
       }
 
+      // SPACE opens Quick Look for the selected file or folder. Shift+SPACE
+      // keeps typing a literal space, and SPACE on apps/web rows is unchanged.
+      if (key === " " && !onButton) {
+        if (quickLookOpen) {
+          event.preventDefault();
+          if (!event.repeat) {
+            onToggleQuickLook?.();
+          }
+          return;
+        }
+        if (canPreviewSelected && !event.shiftKey) {
+          event.preventDefault();
+          if (!event.repeat) {
+            onToggleQuickLook?.();
+          }
+          return;
+        }
+      }
+
       if (key === "ArrowDown") {
         event.preventDefault();
-        if (itemCount > 0) {
+        if (!quickLookOpen && itemCount > 0) {
           onSelectIndex((selectedIndex + 1) % itemCount);
         }
         return;
@@ -77,7 +118,7 @@ export function useKeyboardNavigation({
 
       if (key === "ArrowUp") {
         event.preventDefault();
-        if (itemCount > 0) {
+        if (!quickLookOpen && itemCount > 0) {
           onSelectIndex((selectedIndex - 1 + itemCount) % itemCount);
         }
         return;
@@ -85,8 +126,7 @@ export function useKeyboardNavigation({
 
       if (key === "Enter") {
         // Buttons, if focused, keep their native activation.
-        const target = event.target as HTMLElement | null;
-        if (target?.tagName === "BUTTON") {
+        if (onButton) {
           return;
         }
         event.preventDefault();
@@ -109,5 +149,9 @@ export function useKeyboardNavigation({
     onSelectIndex,
     onActivate,
     onEscape,
+    quickLookOpen,
+    canPreviewSelected,
+    onToggleQuickLook,
+    onCloseQuickLook,
   ]);
 }

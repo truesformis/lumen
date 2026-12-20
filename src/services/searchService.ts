@@ -1,8 +1,8 @@
 import { WEB_PROVIDERS } from "../data/demoDataset";
+import { documentIconForExtension } from "../lib/fileIcons";
 import type {
   BackendSearchItem,
   DisplayResult,
-  DocumentIconSpec,
   ResultKind,
   ResultSection,
   SearchResponse,
@@ -23,62 +23,6 @@ const LOCAL_KINDS: Array<Exclude<ResultKind, "web">> = [
 ];
 
 const EMPTY_RESPONSE: SearchResponse = { sections: [], flat: [] };
-
-/** Extension colours keep the existing document-icon visual language. */
-function documentIcon(ext: string): DocumentIconSpec {
-  switch (ext.toLowerCase()) {
-    case "pdf":
-      return { type: "document", accent: "#ef4444", accentSoft: "#fee2e2" };
-    case "doc":
-    case "docx":
-    case "odt":
-    case "rtf":
-      return { type: "document", accent: "#2563eb", accentSoft: "#dbeafe" };
-    case "xls":
-    case "xlsx":
-    case "csv":
-    case "ods":
-      return { type: "document", accent: "#16a34a", accentSoft: "#dcfce7" };
-    case "ppt":
-    case "pptx":
-    case "odp":
-      return { type: "document", accent: "#ea580c", accentSoft: "#ffedd5" };
-    case "png":
-    case "jpg":
-    case "jpeg":
-    case "gif":
-    case "webp":
-    case "svg":
-    case "bmp":
-    case "heic":
-      return { type: "document", accent: "#9333ea", accentSoft: "#f3e8ff" };
-    case "mp4":
-    case "mov":
-    case "mkv":
-    case "avi":
-    case "wmv":
-    case "webm":
-      return { type: "document", accent: "#db2777", accentSoft: "#fce7f3" };
-    case "mp3":
-    case "wav":
-    case "flac":
-    case "m4a":
-    case "aac":
-    case "ogg":
-      return { type: "document", accent: "#0891b2", accentSoft: "#cffafe" };
-    case "zip":
-    case "rar":
-    case "7z":
-    case "tar":
-    case "gz":
-      return { type: "document", accent: "#b45309", accentSoft: "#fef3c7" };
-    case "exe":
-    case "msi":
-      return { type: "document", accent: "#475569", accentSoft: "#e2e8f0" };
-    default:
-      return { type: "document", accent: "#64748b", accentSoft: "#e2e8f0" };
-  }
-}
 
 /** Convert a backend search row into the existing UI result model. */
 export function mapBackendItem(item: BackendSearchItem): SearchResult {
@@ -108,7 +52,7 @@ export function mapBackendItem(item: BackendSearchItem): SearchResult {
   if (item.kind === "folder") {
     return { ...base, icon: { type: "folder" } };
   }
-  return { ...base, icon: documentIcon(item.meta) };
+  return { ...base, icon: documentIconForExtension(item.meta) };
 }
 
 /** Filter syntax tokens should not trigger web searches. */

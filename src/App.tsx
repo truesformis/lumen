@@ -10,6 +10,11 @@ import { ActionDialog } from "./features/actions/ActionDialog";
 import { highlightTerms } from "./features/search/highlight";
 import { SearchEmptyState } from "./features/search/SearchStates";
 import { useLocalSearch } from "./features/search/useSearch";
+import { QuickLookPanel } from "./features/quicklook/QuickLookPanel";
+import {
+  canPreviewResult,
+  useQuickLook,
+} from "./features/quicklook/useQuickLook";
 import { SettingsPanel } from "./features/settings/SettingsPanel";
 import { useKeyboardNavigation } from "./hooks/useKeyboardNavigation";
 import { useTheme } from "./hooks/useTheme";
@@ -77,6 +82,12 @@ export default function App() {
   const [dialog, setDialog] = useState<DialogState | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
   const [indexStatus, setIndexStatus] = useState<IndexStatus>(DEFAULT_INDEX_STATUS);
+  const {
+    state: quickLookState,
+    open: openQuickLook,
+    close: closeQuickLook,
+    isOpen: quickLookOpen,
+  } = useQuickLook();
 
   const inputRef = useRef<HTMLInputElement>(null);
   const shellRef = useRef<HTMLDivElement>(null);
@@ -122,6 +133,7 @@ export default function App() {
     setSelectedIndex(0);
     setSettingsOpen(false);
     setDialog(null);
+    closeQuickLook();
 
     const warning = hotkeyWarningRef.current;
     if (warning) {
@@ -131,22 +143,24 @@ export default function App() {
       setToast(null);
     }
     setVisible(true);
-  }, []);
+  }, [closeQuickLook]);
 
   const requestClose = useCallback(() => {
+    closeQuickLook();
     if (!visibleRef.current) {
       return;
     }
     visibleRef.current = false;
     setVisible(false);
-  }, []);
+  }, [closeQuickLook]);
 
   const handleQueryChange = useCallback((value: string) => {
     setQuery(value);
     setSelectedIndex(0);
     setToast(null);
     setDialog(null);
-  }, []);
+    closeQuickLook();
+  }, [closeQuickLook]);
 
   const activateResult = useCallback(
     async (result: DisplayResult) => {
@@ -222,6 +236,23 @@ export default function App() {
     }
   }, [selected, settingsOpen, activateResult]);
 
+  const handleToggleQuickLook = useCallback(() => {
+    if (quickLookOpen) {
+      closeQuickLook();
+      return;
+    }
+    if (!settingsOpen && !dialog && canPreviewResult(selected)) {
+      openQuickLook(selected);
+    }
+  }, [
+    quickLookOpen,
+    closeQuickLook,
+    openQuickLook,
+    settingsOpen,
+    dialog,
+    selected,
+  ]);
+
   const handleAction = useCallback(
     async (action: ActionId, result: DisplayResult) => {
       if (action === "open") {
@@ -268,9 +299,11 @@ export default function App() {
           message = outcome.message;
           info = "Item copied to clipboard.";
         } else if (action === "rename") {
+          closeQuickLook();
           setDialog({ mode: "rename", result });
           return;
         } else if (action === "delete") {
+          closeQuickLook();
           setDialog({ mode: "delete", result });
           return;
         }
@@ -292,7 +325,7 @@ export default function App() {
         setActionBusy(false);
       }
     },
-    [activateResult, requestClose, showToast, tauri],
+    [activateResult, closeQuickLook, requestClose, showToast, tauri],
   );
 
   const handleDialogConfirm = useCallback(
@@ -461,6 +494,10 @@ export default function App() {
     onSelectIndex: setSelectedIndex,
     onActivate: handleActivateSelected,
     onEscape: requestClose,
+    quickLookOpen,
+    canPreviewSelected: canPreviewResult(selected) && !settingsOpen && !dialog,
+    onToggleQuickLook: handleToggleQuickLook,
+    onCloseQuickLook: closeQuickLook,
   });
 
   useEffect(() => {
@@ -512,6 +549,7 @@ export default function App() {
                 loading={loading}
                 settingsOpen={settingsOpen}
                 onToggleSettings={() => {
+                  closeQuickLook();
                   setSettingsOpen((open) => !open);
                   setDialog(null);
                   window.requestAnimationFrame(() => {
@@ -546,7 +584,7 @@ export default function App() {
                   ) : hasQuery ? (
                     <motion.div
                       key="results"
-                      className="results-region"
+                      className={`results-region${quickLookOpen ? " results-region--compact" : ""}`}
                       initial={{ opacity: 0, y: -4 }}
                       animate={{ opacity: 1, y: 0 }}
                       exit={{ opacity: 0 }}
@@ -559,6 +597,8 @@ export default function App() {
                           highlightTerms={terms}
                           onSelect={setSelectedIndex}
                           onOpen={handleOpenResult}
+                          compact={quickLookOpen}
+                          interactive={!quickLookOpen}
                         />
                       ) : (
                         <SearchEmptyState
@@ -582,6 +622,30 @@ export default function App() {
                   )}
                 </AnimatePresence>
               </div>
+
+              <AnimatePresence initial={false}>
+                {quickLookState && (
+                  <motion.div
+                    key="quicklook"
+                    className="quicklook-reveal relative z-10"
+                    initial={{ height: 0, opacity: 0 }}
+                    animate={{ height: "auto", opacity: 1 }}
+                    exit={{ height: 0, opacity: 0 }}
+                    transition={{
+                      height: { duration: 0.2, ease: EASE_OUT },
+                      opacity: { duration: 0.14, ease: EASE_OUT },
+                    }}
+                    style={{ overflow: "hidden" }}
+                  >
+                    <QuickLookPanel
+                      state={quickLookState}
+                      onClose={closeQuickLook}
+                      onOpen={(target) => void activateResult(target)}
+                      onReveal={(target) => void handleAction("reveal", target)}
+                    />
+                  </motion.div>
+                )}
+              </AnimatePresence>
 
               {hasQuery &&
                 !settingsOpen &&
