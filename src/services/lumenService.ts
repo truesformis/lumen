@@ -6,10 +6,17 @@ import type {
   ActionOutcome,
   AppActionInfo,
   BackendSearchItem,
+  ClipboardCopyOutcome,
+  ClipboardEntry,
+  ClipboardSettings,
+  CurrencyStatus,
   FileActionOutcome,
   IndexStatus,
   SearchResult,
   SettingsSnapshot,
+  SmartResultBackend,
+  WebSearchResponse,
+  WebSettings,
 } from "../types";
 
 export async function searchLocal(query: string): Promise<SearchResult[]> {
@@ -164,4 +171,103 @@ export async function clearUsageHistory(): Promise<void> {
 
 export async function getIndexStatus(): Promise<IndexStatus> {
   return invoke<IndexStatus>("index_status");
+}
+
+// ---------------------------------------------------------------------------
+// Milestone 7: smart results, clipboard history, currency and web search
+// ---------------------------------------------------------------------------
+
+export async function copyText(
+  text: string,
+): Promise<{ ok: boolean; message: string | null }> {
+  return invoke("copy_text", { text });
+}
+
+export async function smartQuery(query: string): Promise<SmartResultBackend[]> {
+  return invoke<SmartResultBackend[]>("smart_query", { query });
+}
+
+export async function currencyStatus(): Promise<CurrencyStatus> {
+  return invoke<CurrencyStatus>("currency_status");
+}
+
+export async function currencyRefresh(): Promise<CurrencyStatus> {
+  return invoke<CurrencyStatus>("currency_refresh");
+}
+
+export async function currencySetAutoRefresh(
+  enabled: boolean,
+): Promise<CurrencyStatus> {
+  return invoke<CurrencyStatus>("currency_set_auto_refresh", { enabled });
+}
+
+export async function clipboardGetSettings(): Promise<ClipboardSettings> {
+  return invoke<ClipboardSettings>("clipboard_get_settings");
+}
+
+export async function clipboardUpdateSettings(
+  settings: ClipboardSettings,
+): Promise<ClipboardSettings> {
+  return invoke<ClipboardSettings>("clipboard_update_settings", { settings });
+}
+
+export async function clipboardHistoryList(
+  query?: string,
+): Promise<ClipboardEntry[]> {
+  return invoke<ClipboardEntry[]>("clipboard_history_list", {
+    query: query && query.trim() ? query.trim() : null,
+  });
+}
+
+export async function clipboardEntryImage(id: number): Promise<string | null> {
+  return invoke<string | null>("clipboard_entry_image", { id });
+}
+
+export async function clipboardEntryCopy(
+  id: number,
+): Promise<ClipboardCopyOutcome> {
+  return invoke<ClipboardCopyOutcome>("clipboard_entry_copy", { id });
+}
+
+export async function clipboardEntrySetPinned(
+  id: number,
+  pinned: boolean,
+): Promise<void> {
+  await invoke("clipboard_entry_set_pinned", { id, pinned });
+}
+
+export async function clipboardEntryDelete(id: number): Promise<void> {
+  await invoke("clipboard_entry_delete", { id });
+}
+
+export async function clipboardHistoryClear(): Promise<void> {
+  await invoke("clipboard_history_clear");
+}
+
+export async function webGetSettings(): Promise<WebSettings> {
+  return invoke<WebSettings>("web_get_settings");
+}
+
+export async function webUpdateSettings(
+  enabled: boolean,
+  provider: string,
+  language: string,
+): Promise<WebSettings> {
+  return invoke<WebSettings>("web_update_settings", {
+    enabled,
+    provider,
+    language,
+  });
+}
+
+export async function webSetApiKey(apiKey: string): Promise<WebSettings> {
+  return invoke<WebSettings>("web_set_api_key", { apiKey });
+}
+
+export async function webClearApiKey(): Promise<WebSettings> {
+  return invoke<WebSettings>("web_clear_api_key");
+}
+
+export async function webSearch(query: string): Promise<WebSearchResponse> {
+  return invoke<WebSearchResponse>("web_search", { query });
 }

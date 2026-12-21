@@ -1,5 +1,6 @@
 import { memo } from "react";
 
+import { useI18n } from "../i18n";
 import type { IndexStatus } from "../types";
 import { SparkleIcon } from "./icons";
 
@@ -8,14 +9,15 @@ function Kbd({ children }: { children: React.ReactNode }) {
 }
 
 /**
- * Quiet idle row. It explains what Lumen can find and how to move through
- * results without adding buttons or visual noise.
+ * Quiet idle row. It explains what Lumen can find and the single footer hint.
+ * Visual only: keyboard navigation stays active on the results.
  */
 export const EmptyState = memo(function EmptyState({
   indexStatus,
 }: {
   indexStatus?: IndexStatus;
 }) {
+  const { t } = useI18n();
   const indexingHint =
     indexStatus?.indexing && indexStatus.phase !== "idle"
       ? `Indexing files${indexStatus.filesIndexed > 0 ? ` · ${indexStatus.filesIndexed.toLocaleString()} items` : "…"}`
@@ -37,26 +39,9 @@ export const EmptyState = memo(function EmptyState({
         </div>
       </div>
 
-      <div className="empty-hints flex shrink-0 items-center gap-[7px] text-[11.5px] font-medium text-[var(--text-tertiary)]">
-        <span className="flex items-center gap-1">
-          <Kbd>↑</Kbd>
-          <Kbd>↓</Kbd>
-        </span>
-        <span>navigate</span>
-        <span className="empty-hint-dot" aria-hidden="true">
-          ·
-        </span>
-        <span className="flex items-center gap-1">
-          <Kbd>↵</Kbd>
-          <span>open</span>
-        </span>
-        <span className="empty-hint-dot" aria-hidden="true">
-          ·
-        </span>
-        <span className="flex items-center gap-1">
-          <Kbd>esc</Kbd>
-          <span>close</span>
-        </span>
+      <div className="empty-hints flex shrink-0 items-center gap-1.5 text-[11.5px] font-medium text-[var(--text-tertiary)]">
+        <Kbd>SPACE</Kbd>
+        <span>{t("footer.preview")}</span>
       </div>
     </div>
   );

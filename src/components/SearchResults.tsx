@@ -100,7 +100,10 @@ export const SearchResults = memo(function SearchResults({
               className="result-section"
             >
               <div id={headingId} className="section-header">
-                {section.title}
+                <span>{section.title}</span>
+                {section.hint && (
+                  <span className="section-hint">{section.hint}</span>
+                )}
               </div>
               {section.results.map((result) => (
                 <ResultItem

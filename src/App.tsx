@@ -4,7 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { EmptyState } from "./components/EmptyState";
 import { SearchBar } from "./components/SearchBar";
 import { SearchResults } from "./components/SearchResults";
-import { AlertIcon, InfoIcon } from "./components/icons";
+import { AlertIcon, GlobeIcon, InfoIcon } from "./components/icons";
+import { ClipboardPanel } from "./features/clipboard/ClipboardPanel";
 import { ActionBar } from "./features/actions/ActionBar";
 import {
   ActionDialog,
@@ -23,7 +24,15 @@ import {
   canPreviewResult,
   useQuickLook,
 } from "./features/quicklook/useQuickLook";
-import { SettingsPanel } from "./features/settings/SettingsPanel";
+import {
+  SettingsPanel,
+  type SettingsTab,
+} from "./features/settings/SettingsPanel";
+import { mapSmartResult } from "./features/smart/smartModel";
+import { useSmartSearch } from "./features/smart/useSmartSearch";
+import { mapWebResult } from "./features/web/webModel";
+import { useWebSearch } from "./features/web/useWebSearch";
+import { useI18n } from "./i18n";
 import { useActionShortcuts } from "./hooks/useActionShortcuts";
 import { useKeyboardNavigation } from "./hooks/useKeyboardNavigation";
 import { useTheme } from "./hooks/useTheme";
@@ -42,6 +51,7 @@ import {
   hideWindow,
   isTauriRuntime,
   listenToAppsUpdated,
+  listenToCurrencyUpdated,
   listenToIndexStatus,
   listenToLumenEvent,
   openResult,
@@ -52,6 +62,7 @@ import type {
   FileActionOutcome,
   IndexStatus,
   SearchResponse,
+  ThemePreference,
   ToastMessage,
 } from "./types";
 
@@ -85,7 +96,8 @@ interface MenuState {
 }
 
 export default function App() {
-  const { preference, label, nextLabel, cycleTheme } = useTheme();
+  const { preference, cycleTheme } = useTheme();
+  const { t } = useI18n();
   const tauri = isTauriRuntime();
 
   // In Tauri the window stays hidden until the backend says it is visible.
@@ -98,6 +110,10 @@ export default function App() {
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("search");
+  const [clipboardOpen, setClipboardOpen] = useState(false);
+  const [currencyVersion, setCurrencyVersion] = useState(0);
+  const [webRefreshKey, setWebRefreshKey] = useState(0);
   const [dialog, setDialog] = useState<DialogState | null>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
@@ -152,16 +168,68 @@ export default function App() {
   );
 
   const hasQuery = query.trim().length > 0;
+  const mainSearchActive = !settingsOpen && !clipboardOpen;
   const { localResults, loading } = useLocalSearch(
     query,
-    tauri && !settingsOpen,
+    tauri && mainSearchActive,
     refreshKey,
     handleSearchError,
   );
 
+  const smartRaw = useSmartSearch(
+    query,
+    tauri && mainSearchActive,
+    currencyVersion + webRefreshKey,
+  );
+  const smartResults = useMemo(() => smartRaw.map(mapSmartResult), [smartRaw]);
+
+  const webActive =
+    tauri && mainSearchActive && hasQuery && smartResults.length === 0;
+  const webState = useWebSearch(query, webActive, webRefreshKey);
+  const webResults = useMemo(
+    () =>
+      webState.response?.status === "ok"
+        ? webState.response.results.map(mapWebResult)
+        : [],
+    [webState.response],
+  );
+  const webHint =
+    webState.response?.status === "ok"
+      ? `${webState.response.providerLabel}${
+          webState.response.cached ? ` · ${t("web.cached")}` : ""
+        }`
+      : null;
+  const responseLabels = useMemo(
+    () => ({
+      applications: t("section.applications"),
+      files: t("section.files"),
+      documents: t("section.documents"),
+      web: t("section.web"),
+      calculator: t("section.calculator"),
+      conversion: t("section.conversion"),
+      currency: t("section.currency"),
+    }),
+    [t],
+  );
   const response = useMemo(
-    () => (hasQuery ? buildResponse(localResults, query) : EMPTY_RESPONSE),
-    [hasQuery, localResults, query],
+    () =>
+      hasQuery
+        ? buildResponse(localResults, query, {
+            smartResults,
+            webResults,
+            webHint,
+            labels: responseLabels,
+          })
+        : EMPTY_RESPONSE,
+    [
+      hasQuery,
+      localResults,
+      query,
+      smartResults,
+      webResults,
+      webHint,
+      responseLabels,
+    ],
   );
   const activeIndex = response.flat[selectedIndex] ? selectedIndex : 0;
   const selected = response.flat[activeIndex] ?? null;
@@ -198,6 +266,8 @@ export default function App() {
     setQuery("");
     setSelectedIndex(0);
     setSettingsOpen(false);
+    setSettingsTab("search");
+    setClipboardOpen(false);
     setDialog(null);
     setMenu(null);
     closeQuickLook();
@@ -215,6 +285,7 @@ export default function App() {
 
   const requestClose = useCallback(() => {
     setMenu(null);
+    setClipboardOpen(false);
     closeQuickLook();
     if (!visibleRef.current) {
       return;
@@ -223,14 +294,18 @@ export default function App() {
     setVisible(false);
   }, [closeQuickLook]);
 
-  const handleQueryChange = useCallback((value: string) => {
-    setQuery(value);
-    setSelectedIndex(0);
-    setToast(null);
-    setDialog(null);
-    setMenu(null);
-    closeQuickLook();
-  }, [closeQuickLook]);
+  const handleQueryChange = useCallback(
+    (value: string) => {
+      setQuery(value);
+      setSelectedIndex(0);
+      setToast(null);
+      setDialog(null);
+      setMenu(null);
+      setClipboardOpen(false);
+      closeQuickLook();
+    },
+    [closeQuickLook],
+  );
 
   const activateResult = useCallback(
     async (result: DisplayResult) => {
@@ -240,6 +315,24 @@ export default function App() {
       openingRef.current = true;
 
       try {
+        if (result.kind === "smart") {
+          const copyValue = result.smart?.copyValue ?? "";
+          if (!copyValue) {
+            return;
+          }
+          if (!isTauriRuntime()) {
+            showToast("info", t("smart.nativeOnly"));
+            return;
+          }
+          const outcome = await lumenApi.copyText(copyValue);
+          if (outcome.ok) {
+            showToast("info", t("smart.copied", { value: copyValue }));
+          } else {
+            showToast("warning", outcome.message ?? t("smart.copyFailed"));
+          }
+          return;
+        }
+
         if (!isTauriRuntime()) {
           if (result.kind === "web" && /^https?:\/\//i.test(result.target)) {
             window.open(result.target, "_blank", "noopener,noreferrer");
@@ -289,7 +382,7 @@ export default function App() {
         openingRef.current = false;
       }
     },
-    [requestClose, showToast],
+    [requestClose, showToast, t],
   );
 
   const handleOpenResult = useCallback(
@@ -301,10 +394,62 @@ export default function App() {
   );
 
   const handleActivateSelected = useCallback(() => {
-    if (selected && !settingsOpen) {
+    if (selected && !settingsOpen && !clipboardOpen) {
       void activateResult(selected);
     }
-  }, [selected, settingsOpen, activateResult]);
+  }, [selected, settingsOpen, clipboardOpen, activateResult]);
+
+  const focusSearchInput = useCallback(() => {
+    window.requestAnimationFrame(() => {
+      inputRef.current?.focus({ preventScroll: true });
+    });
+  }, []);
+
+  const openSettings = useCallback(
+    (nextTab: SettingsTab = "search") => {
+      closeQuickLook();
+      setClipboardOpen(false);
+      setDialog(null);
+      setMenu(null);
+      setSettingsTab(nextTab);
+      setSettingsOpen(true);
+    },
+    [closeQuickLook],
+  );
+
+  const closeSettings = useCallback(() => {
+    setSettingsOpen(false);
+    setSettingsTab("search");
+    setRefreshKey((key) => key + 1);
+    setWebRefreshKey((key) => key + 1);
+    focusSearchInput();
+  }, [focusSearchInput]);
+
+  const toggleSettings = useCallback(() => {
+    if (settingsOpen) {
+      closeSettings();
+      return;
+    }
+    openSettings("search");
+    focusSearchInput();
+  }, [settingsOpen, closeSettings, openSettings, focusSearchInput]);
+
+  const closeClipboard = useCallback(() => {
+    setClipboardOpen(false);
+    focusSearchInput();
+  }, [focusSearchInput]);
+
+  const toggleClipboard = useCallback(() => {
+    closeQuickLook();
+    setDialog(null);
+    setMenu(null);
+    if (clipboardOpen) {
+      closeClipboard();
+      return;
+    }
+    setSettingsOpen(false);
+    setClipboardOpen(true);
+  }, [clipboardOpen, closeQuickLook, closeClipboard]);
 
   const closeMenu = useCallback((restoreFocus = true) => {
     setMenu(null);
@@ -318,7 +463,7 @@ export default function App() {
   const openContextMenuAt = useCallback(
     (result: DisplayResult, clientX: number, clientY: number) => {
       const shell = shellRef.current;
-      if (!shell || result.kind === "web") {
+      if (!shell || result.kind === "web" || result.kind === "smart") {
         return;
       }
       const rect = shell.getBoundingClientRect();
@@ -350,7 +495,13 @@ export default function App() {
       closeQuickLook();
       return;
     }
-    if (!settingsOpen && !dialog && !menu && canPreviewResult(selected)) {
+    if (
+      !settingsOpen &&
+      !clipboardOpen &&
+      !dialog &&
+      !menu &&
+      canPreviewResult(selected)
+    ) {
       openQuickLook(selected);
     }
   }, [
@@ -358,6 +509,7 @@ export default function App() {
     closeQuickLook,
     openQuickLook,
     settingsOpen,
+    clipboardOpen,
     dialog,
     menu,
     selected,
@@ -377,7 +529,11 @@ export default function App() {
         action === "delete" ||
         action === "deletePermanent"
       ) {
-        if (result.kind === "web" || result.kind === "application") {
+        if (
+          result.kind === "web" ||
+          result.kind === "smart" ||
+          result.kind === "application"
+        ) {
           return;
         }
         closeQuickLook();
@@ -391,7 +547,7 @@ export default function App() {
         setDialog({ mode, result });
         return;
       }
-      if (result.kind === "web") {
+      if (result.kind === "web" || result.kind === "smart") {
         return;
       }
 
@@ -688,12 +844,16 @@ export default function App() {
         const offApps = await listenToAppsUpdated(() => {
           setRefreshKey((key) => key + 1);
         });
+        const offCurrency = await listenToCurrencyUpdated(() => {
+          setCurrencyVersion((value) => value + 1);
+        });
 
         if (disposed) {
           offOpened();
           offDismiss();
           offStatus();
           offApps();
+          offCurrency();
           return;
         }
         cleanup = () => {
@@ -701,6 +861,7 @@ export default function App() {
           offDismiss();
           offStatus();
           offApps();
+          offCurrency();
         };
 
         const boot = await bootstrapLumen();
@@ -801,15 +962,12 @@ export default function App() {
     const handleKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        setSettingsOpen(false);
-        window.requestAnimationFrame(() => {
-          inputRef.current?.focus({ preventScroll: true });
-        });
+        closeSettings();
       }
     };
     window.addEventListener("keydown", handleKey);
     return () => window.removeEventListener("keydown", handleKey);
-  }, [visible, settingsOpen, dialog]);
+  }, [visible, settingsOpen, dialog, closeSettings]);
 
   // Keep the native window height equal to the rendered panel.
   useWindowAutoResize(shellRef, visible);
@@ -818,6 +976,7 @@ export default function App() {
     active:
       visible &&
       !settingsOpen &&
+      !clipboardOpen &&
       !dialog &&
       !menu &&
       !actionBusy &&
@@ -831,7 +990,7 @@ export default function App() {
   });
 
   useKeyboardNavigation({
-    active: visible && !settingsOpen && !dialog && !menu,
+    active: visible && !settingsOpen && !clipboardOpen && !dialog && !menu,
     itemCount: response.flat.length,
     selectedIndex: activeIndex,
     inputRef,
@@ -840,7 +999,11 @@ export default function App() {
     onEscape: requestClose,
     quickLookOpen,
     canPreviewSelected:
-      canPreviewResult(selected) && !settingsOpen && !dialog && !menu,
+      canPreviewResult(selected) &&
+      !settingsOpen &&
+      !clipboardOpen &&
+      !dialog &&
+      !menu,
     onToggleQuickLook: handleToggleQuickLook,
     onCloseQuickLook: closeQuickLook,
   });
@@ -860,6 +1023,72 @@ export default function App() {
     }, duration);
     return () => window.clearTimeout(timer);
   }, [toast]);
+
+  const themeKey = (value: ThemePreference) =>
+    value === "system" ? "theme.system" : value === "light" ? "theme.light" : "theme.dark";
+  const nextPreference: ThemePreference =
+    preference === "system" ? "light" : preference === "light" ? "dark" : "system";
+
+  const webNotice = (() => {
+    if (!tauri || !webState.eligible) {
+      return null;
+    }
+    if (webState.loading && !webState.response) {
+      return (
+        <div className="web-notice" role="status">
+          <span className="lumen-spinner" aria-hidden="true" />
+          <span className="min-w-0 flex-1">{t("web.searching")}</span>
+        </div>
+      );
+    }
+    const web = webState.response;
+    if (!web) {
+      return null;
+    }
+    if (web.status === "ok") {
+      if (web.results.length === 0) {
+        return (
+          <div className="web-notice" role="status">
+            <GlobeIcon className="h-[14px] w-[14px] shrink-0" />
+            <span className="min-w-0 flex-1">{t("web.empty")}</span>
+          </div>
+        );
+      }
+      if (web.cached && web.message) {
+        return (
+          <div className="web-notice" role="status">
+            <GlobeIcon className="h-[14px] w-[14px] shrink-0" />
+            <span className="min-w-0 flex-1">{t("web.savedResults")}</span>
+          </div>
+        );
+      }
+      return null;
+    }
+    const message =
+      web.status === "disabled"
+        ? t("web.off")
+        : web.status === "needs_key"
+          ? t("web.needsKey")
+          : (web.message ?? t("web.failed"));
+    const showSettings = web.status === "disabled" || web.status === "needs_key";
+    return (
+      <div className="web-notice" role="status">
+        <GlobeIcon className="h-[14px] w-[14px] shrink-0" />
+        <span className="min-w-0 flex-1">{message}</span>
+        {showSettings && (
+          <button
+            type="button"
+            tabIndex={-1}
+            className="settings-link"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => openSettings("web")}
+          >
+            {t("web.openSettings")}
+          </button>
+        )}
+      </div>
+    );
+  })();
 
   return (
     <MotionConfig reducedMotion="user">
@@ -895,23 +1124,19 @@ export default function App() {
                 onQueryChange={handleQueryChange}
                 inputRef={inputRef}
                 activeResultId={
-                  !settingsOpen && selected ? `lumen-result-${selected.id}` : undefined
+                  !settingsOpen && !clipboardOpen && selected
+                    ? `lumen-result-${selected.id}`
+                    : undefined
                 }
                 themePreference={preference}
-                themeLabel={label}
-                nextThemeLabel={nextLabel}
+                themeLabel={t(themeKey(preference))}
+                nextThemeLabel={t(themeKey(nextPreference))}
                 onCycleTheme={cycleTheme}
                 loading={loading}
                 settingsOpen={settingsOpen}
-                onToggleSettings={() => {
-                  closeQuickLook();
-                  setSettingsOpen((open) => !open);
-                  setDialog(null);
-                  setMenu(null);
-                  window.requestAnimationFrame(() => {
-                    inputRef.current?.focus({ preventScroll: true });
-                  });
-                }}
+                onToggleSettings={toggleSettings}
+                clipboardOpen={clipboardOpen}
+                onToggleClipboard={toggleClipboard}
               />
 
               <div className="relative z-10">
@@ -926,15 +1151,25 @@ export default function App() {
                     >
                       <SettingsPanel
                         status={indexStatus}
-                        onClose={() => {
-                          setSettingsOpen(false);
-                          setRefreshKey((key) => key + 1);
-                          window.requestAnimationFrame(() => {
-                            inputRef.current?.focus({ preventScroll: true });
-                          });
-                        }}
+                        tab={settingsTab}
+                        onTabChange={setSettingsTab}
+                        onClose={closeSettings}
                         onToast={showToast}
                         onDataChanged={() => setRefreshKey((key) => key + 1)}
+                      />
+                    </motion.div>
+                  ) : clipboardOpen ? (
+                    <motion.div
+                      key="clipboard"
+                      initial={{ opacity: 0, y: -4 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0 }}
+                      transition={{ duration: 0.16, ease: EASE_OUT }}
+                    >
+                      <ClipboardPanel
+                        onClose={closeClipboard}
+                        onOpenSettings={() => openSettings("clipboard")}
+                        onToast={showToast}
                       />
                     </motion.div>
                   ) : hasQuery ? (
@@ -965,6 +1200,7 @@ export default function App() {
                           indexedCount={indexStatus.filesIndexed}
                         />
                       )}
+                      {webNotice}
                     </motion.div>
                   ) : (
                     <motion.div
@@ -1006,9 +1242,11 @@ export default function App() {
 
               {hasQuery &&
                 !settingsOpen &&
+                !clipboardOpen &&
                 !dialog &&
                 selected &&
-                selected.kind !== "web" && (
+                selected.kind !== "web" &&
+                selected.kind !== "smart" && (
                   <ActionBar
                     result={selected}
                     appActions={selectedAppActions}

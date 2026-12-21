@@ -122,7 +122,7 @@ export function buildActions({
     return actions;
   }
 
-  if (result.kind === "web") {
+  if (result.kind === "web" || result.kind === "smart") {
     return [];
   }
 

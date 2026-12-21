@@ -226,3 +226,60 @@ export function AppGlyphIcon({ name, className }: IconProps & { name: AppGlyph }
       );
   }
 }
+
+export function ClipboardIcon({ className }: IconProps) {
+  return (
+    <Svg className={className} strokeWidth={1.75}>
+      <rect x="5.2" y="4.6" width="13.6" height="16.2" rx="2.6" />
+      <path d="M9 4.9V4.2a1.2 1.2 0 0 1 1.2-1.2h3.6A1.2 1.2 0 0 1 15 4.2v.7" />
+      <path d="M8.8 10.4h6.4M8.8 14h6.4M8.8 17.4h3.8" />
+    </Svg>
+  );
+}
+
+export function PinIcon({ className, filled = false }: IconProps & { filled?: boolean }) {
+  return (
+    <Svg className={className} strokeWidth={1.8}>
+      <path
+        d="M9.2 3.8h5.6l-.7 4.6 3 3.2v1.6h-4.7V20l-.4 1-.4-1v-6.8H6.9v-1.6l3-3.2-.7-4.6Z"
+        fill={filled ? "currentColor" : "none"}
+      />
+    </Svg>
+  );
+}
+
+export function TrashIcon({ className }: IconProps) {
+  return (
+    <Svg className={className} strokeWidth={1.8}>
+      <path d="M4.8 7h14.4M9.4 7V4.9h5.2V7M6.6 7l.8 12.3a1.4 1.4 0 0 0 1.4 1.3h6.4a1.4 1.4 0 0 0 1.4-1.3L17.4 7" />
+      <path d="M10.2 10.8v5.8M13.8 10.8v5.8" />
+    </Svg>
+  );
+}
+
+export function CopyIcon({ className }: IconProps) {
+  return (
+    <Svg className={className} strokeWidth={1.8}>
+      <rect x="8.6" y="8.6" width="11" height="11.4" rx="2.4" />
+      <path d="M15.4 8.6V6.6a2.2 2.2 0 0 0-2.2-2.2H6.6a2.2 2.2 0 0 0-2.2 2.2v6.6a2.2 2.2 0 0 0 2.2 2.2h2" />
+    </Svg>
+  );
+}
+
+export function GlobeIcon({ className }: IconProps) {
+  return (
+    <Svg className={className} strokeWidth={1.75}>
+      <circle cx="12" cy="12" r="8.4" />
+      <path d="M3.8 12h16.4M12 3.6c2.3 2.3 3.4 5.1 3.4 8.4s-1.1 6.1-3.4 8.4c-2.3-2.3-3.4-5.1-3.4-8.4s1.1-6.1 3.4-8.4Z" />
+    </Svg>
+  );
+}
+
+export function RefreshIcon({ className }: IconProps) {
+  return (
+    <Svg className={className} strokeWidth={1.9}>
+      <path d="M19.4 12a7.4 7.4 0 1 1-2.2-5.3" />
+      <path d="M19.6 4.4v4.2h-4.2" />
+    </Svg>
+  );
+}

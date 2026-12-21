@@ -2,7 +2,7 @@
 
 use rusqlite::Connection;
 
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 pub const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -141,6 +141,48 @@ CREATE TABLE IF NOT EXISTS usage (
     target TEXT NOT NULL,
     count INTEGER NOT NULL DEFAULT 1,
     last_used INTEGER NOT NULL
+);
+
+-- Milestone 7: clipboard history, local settings, exchange-rate cache and
+-- web-search cache. These tables are added additively; existing data stays.
+CREATE TABLE IF NOT EXISTS clipboard_entries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    text_content TEXT,
+    file_paths TEXT,
+    image_png BLOB,
+    image_width INTEGER NOT NULL DEFAULT 0,
+    image_height INTEGER NOT NULL DEFAULT 0,
+    preview TEXT NOT NULL DEFAULT '',
+    byte_size INTEGER NOT NULL DEFAULT 0,
+    hash TEXT NOT NULL,
+    source_app TEXT NOT NULL DEFAULT '',
+    pinned INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS clipboard_entries_hash_idx ON clipboard_entries(hash);
+CREATE INDEX IF NOT EXISTS clipboard_entries_created_idx ON clipboard_entries(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS currency_rates (
+    quote TEXT PRIMARY KEY,
+    rate REAL NOT NULL,
+    rate_date TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS web_search_cache (
+    cache_key TEXT PRIMARY KEY,
+    provider TEXT NOT NULL,
+    language TEXT NOT NULL,
+    query TEXT NOT NULL,
+    results_json TEXT NOT NULL,
+    fetched_at INTEGER NOT NULL
 );
 "#;
 

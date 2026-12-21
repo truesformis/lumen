@@ -1,9 +1,10 @@
 import { motion } from "framer-motion";
-import { memo, useMemo } from "react";
+import { memo, useMemo, useState } from "react";
 
 import { highlightSegments } from "../features/search/highlight";
+import { useI18n, type StringKey } from "../i18n";
 import { EASE_OUT, SELECTION_SPRING } from "../lib/motion";
-import type { DisplayResult } from "../types";
+import type { DisplayResult, SmartInfo } from "../types";
 import { ResultIcon } from "./ResultIcon";
 
 interface ResultItemProps {
@@ -32,6 +33,52 @@ function HighlightedText({ text, terms }: { text: string; terms: string[] }) {
   );
 }
 
+function WebThumb({ url }: { url: string }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) {
+    return null;
+  }
+  return (
+    <img
+      src={url}
+      alt=""
+      draggable={false}
+      loading="lazy"
+      className="result-thumb"
+      onError={() => setFailed(true)}
+    />
+  );
+}
+
+function currencyStatusKey(smart: SmartInfo): StringKey {
+  switch (smart.status) {
+    case "current":
+      return "currency.status.current";
+    case "cached":
+      return "currency.status.cached";
+    case "failed":
+      return "currency.status.failed";
+    default:
+      return "currency.status.unavailable";
+  }
+}
+
+function formatStamp(value: number | null, locale: string): string | null {
+  if (!value) {
+    return null;
+  }
+  try {
+    return new Intl.DateTimeFormat(locale, {
+      day: "2-digit",
+      month: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+    }).format(new Date(value * 1000));
+  } catch {
+    return new Date(value * 1000).toLocaleString();
+  }
+}
+
 /**
  * One result row. Rows never take focus: the search input stays focused so
  * typing, Backspace and Ctrl+A keep working during arrow-key navigation.
@@ -44,7 +91,42 @@ export const ResultItem = memo(function ResultItem({
   onOpen,
   onContextMenu,
 }: ResultItemProps) {
+  const { t, locale } = useI18n();
   const isApp = result.kind === "application";
+  const isSmart = result.kind === "smart";
+  const isWeb = result.kind === "web";
+  const smart = isSmart ? (result.smart ?? null) : null;
+  const smartError = smart?.status === "error";
+  const title =
+    isSmart && smartError
+      ? smart?.category === "calculator"
+        ? t("smart.invalid")
+        : t("smart.invalidConversion")
+      : result.title;
+  const subtitle =
+    isSmart && smartError ? (smart?.detail ?? result.subtitle) : result.subtitle;
+  const rowTerms = isSmart ? [] : terms;
+  const contentExcerpt =
+    !isSmart && !isWeb && result.contentMatch && result.excerpt
+      ? result.excerpt
+      : null;
+
+  const smartInfoParts: string[] = [];
+  if (smart && smart.category === "currency" && !smartError) {
+    if (smart.provider) {
+      smartInfoParts.push(smart.provider);
+    }
+    if (smart.rateDate) {
+      smartInfoParts.push(
+        t("currency.ratesPublished", { date: smart.rateDate }),
+      );
+    }
+    const fetched = formatStamp(smart.lastSuccessAt, locale);
+    if (fetched) {
+      smartInfoParts.push(t("currency.fetched", { time: fetched }));
+    }
+  }
+
   const handleClick = () => {
     if (isApp) {
       // Single click selects an application; double click launches it.
@@ -58,8 +140,7 @@ export const ResultItem = memo(function ResultItem({
       onOpen(result);
     }
   };
-  const contentExcerpt =
-    result.contentMatch && result.excerpt ? result.excerpt : null;
+
   return (
     <motion.div
       id={`lumen-result-${result.id}`}
@@ -69,10 +150,14 @@ export const ResultItem = memo(function ResultItem({
       data-kind={result.kind}
       data-match-source={contentExcerpt ? "content" : undefined}
       data-result-index={result.index}
-      data-result-title={result.title}
+      data-result-title={title}
       className={`result-item relative flex cursor-default items-center gap-3 rounded-[12px] px-3 ${
-        contentExcerpt ? "result-item--content" : "h-12"
-      }`}
+        isSmart
+          ? "result-item--smart"
+          : contentExcerpt
+            ? "result-item--content"
+            : "h-12"
+      } ${isWeb ? "result-item--web" : ""}`}
       initial={{ opacity: 0, y: 5 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{
@@ -96,11 +181,15 @@ export const ResultItem = memo(function ResultItem({
         />
       )}
 
-      <ResultIcon spec={result.icon} imageSrc={result.iconData} />
+      <ResultIcon
+        spec={result.icon}
+        imageSrc={result.iconData}
+        faviconUrl={result.faviconUrl}
+      />
 
       <span className="relative z-10 flex min-w-0 flex-1 flex-col justify-center gap-[2px]">
         <span className="result-title truncate text-[14.5px] font-medium leading-[19px] tracking-[-0.009em] text-[var(--text-primary)]">
-          <HighlightedText text={result.title} terms={terms} />
+          <HighlightedText text={title} terms={rowTerms} />
         </span>
         {contentExcerpt && (
           <span className="result-excerpt" title={contentExcerpt}>
@@ -109,15 +198,37 @@ export const ResultItem = memo(function ResultItem({
         )}
         <span
           className="result-subtitle truncate text-[12px] font-normal leading-[16px] text-[var(--text-secondary)]"
-          title={result.realPath ?? result.subtitle}
+          title={result.realPath ?? subtitle}
         >
-          <HighlightedText text={result.subtitle} terms={terms} />
+          <HighlightedText text={subtitle} terms={rowTerms} />
         </span>
+        {smart && !smartError && smart.category === "currency" && (
+          <span className="smart-footer">
+            <span
+              className={`smart-status smart-status--${smart.status ?? "unavailable"}`}
+            >
+              {t(currencyStatusKey(smart))}
+            </span>
+            {smartInfoParts.length > 0 && (
+              <span className="smart-info truncate">
+                {smartInfoParts.join(" · ")}
+              </span>
+            )}
+          </span>
+        )}
+        {smart && !smartError && smart.category !== "currency" && smart.copyValue && (
+          <span className="smart-hint">{t("smart.enterCopies")}</span>
+        )}
       </span>
 
-      <span className="relative z-10 flex shrink-0 flex-col items-end gap-[5px]">
-        {contentExcerpt && <span className="result-match-badge">Content</span>}
-        <span className="result-meta">{result.meta}</span>
+      <span className="relative z-10 flex shrink-0 items-center gap-2.5">
+        {isWeb && result.thumbnailUrl && (
+          <WebThumb key={result.thumbnailUrl} url={result.thumbnailUrl} />
+        )}
+        <span className="flex flex-col items-end gap-[5px]">
+          {contentExcerpt && <span className="result-match-badge">Content</span>}
+          <span className="result-meta">{result.meta}</span>
+        </span>
       </span>
     </motion.div>
   );

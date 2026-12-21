@@ -1,4 +1,4 @@
-import { memo, useId } from "react";
+import { memo, useId, useState } from "react";
 
 import type {
   ResultIconSpec,
@@ -11,9 +11,11 @@ import { AppGlyphIcon, GitBranchIcon, PlayIcon } from "./icons";
 export const ResultIcon = memo(function ResultIcon({
   spec,
   imageSrc,
+  faviconUrl,
 }: {
   spec: ResultIconSpec;
   imageSrc?: string | null;
+  faviconUrl?: string | null;
 }) {
   if (spec.type === "tile" && imageSrc) {
     return (
@@ -41,7 +43,10 @@ export const ResultIcon = memo(function ResultIcon({
         <DocumentArt accent={spec.accent} accentSoft={spec.accentSoft} />
       )}
       {spec.type === "folder" && <FolderArt />}
-      {spec.type === "web" && <WebArt provider={spec.provider} />}
+      {spec.type === "web" && faviconUrl && (
+        <FaviconArt provider={spec.provider} url={faviconUrl} />
+      )}
+      {spec.type === "web" && !faviconUrl && <WebArt provider={spec.provider} />}
     </span>
   );
 });
@@ -156,7 +161,34 @@ function FolderArt() {
   );
 }
 
-function WebArt({ provider }: { provider: WebProviderId }) {
+function FaviconArt({ provider, url }: { provider: WebProviderId; url: string }) {
+  const [failed, setFailed] = useState(false);
+  if (!failed) {
+    return (
+      <span className="web-favicon-frame">
+        <img
+          src={url}
+          alt=""
+          draggable={false}
+          className="web-favicon"
+          onError={() => setFailed(true)}
+        />
+      </span>
+    );
+  }
+  return <WebArt provider={provider} faviconUrl={null} />;
+}
+
+function WebArt({
+  provider,
+  faviconUrl,
+}: {
+  provider: WebProviderId;
+  faviconUrl?: string | null;
+}) {
+  if (faviconUrl) {
+    return <FaviconArt provider={provider} url={faviconUrl} />;
+  }
   switch (provider) {
     case "google":
       return (

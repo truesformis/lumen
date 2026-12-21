@@ -276,6 +276,7 @@ mod platform {
     /// invisible shadow margins around the client area on Windows. The region
     /// must therefore start at the client origin and cover the client size,
     /// otherwise the panel is shifted and its right/bottom edges are cut off.
+    #[allow(dead_code)]
     pub fn apply_rounded_region(hwnd: isize, radius_px: f64) {
         let Some((left, top, width, height)) = client_frame(hwnd) else {
             return;
@@ -798,6 +799,21 @@ mod platform {
 mod app_support;
 
 #[cfg(target_os = "windows")]
+mod clipboard_history;
+
+#[cfg(target_os = "windows")]
+mod http;
+
+#[cfg(target_os = "windows")]
+pub use clipboard_history::{
+    clipboard_sequence, read_clipboard_snapshot, write_png_to_clipboard, CapturedContent,
+    ClipboardSnapshot,
+};
+
+#[cfg(target_os = "windows")]
+pub use http::http_get;
+
+#[cfg(target_os = "windows")]
 pub use app_support::{
     create_shortcut, expand_env_vars, extract_icon_from_source, file_company_name,
     launch_application, read_shortcut, start_menu_dirs, ComGuard, StartMenuDir,
@@ -811,7 +827,7 @@ pub use app_support::{
 
 #[cfg(target_os = "windows")]
 pub use platform::{
-    activate, apply_rounded_region, client_insets, copy_files_to_clipboard,
+    activate, client_insets, copy_files_to_clipboard,
     copy_text_to_clipboard, display_for_window, display_under_cursor, extract_icon_png,
     hide_from_taskbar, lower_thread_priority, open_terminal, open_with, pick_folder_dialog,
     prefer_round_corners, read_clipboard_files, recycle_path, reveal_in_explorer, shell_open,

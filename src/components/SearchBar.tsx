@@ -1,9 +1,11 @@
 import { AnimatePresence, motion } from "framer-motion";
 import { memo, type RefObject } from "react";
 
+import { useI18n } from "../i18n";
 import type { ThemePreference } from "../types";
 import {
   AppGlyphIcon,
+  ClipboardIcon,
   CloseIcon,
   MoonIcon,
   SearchIcon,
@@ -23,6 +25,8 @@ interface SearchBarProps {
   loading: boolean;
   settingsOpen: boolean;
   onToggleSettings: () => void;
+  clipboardOpen: boolean;
+  onToggleClipboard: () => void;
 }
 
 const ICON_SWAP = { duration: 0.15, ease: "easeOut" } as const;
@@ -39,7 +43,10 @@ export const SearchBar = memo(function SearchBar({
   loading,
   settingsOpen,
   onToggleSettings,
+  clipboardOpen,
+  onToggleClipboard,
 }: SearchBarProps) {
+  const { t } = useI18n();
   const ThemeIcon =
     themePreference === "system"
       ? SystemThemeIcon
@@ -47,8 +54,16 @@ export const SearchBar = memo(function SearchBar({
         ? SunIcon
         : MoonIcon;
 
-  const themeTitle = `Appearance: ${themeLabel}. Click to use ${nextThemeLabel}.`;
-  const settingsTitle = settingsOpen ? "Close search settings" : "Search settings";
+  const themeTitle = t("toolbar.theme", {
+    label: themeLabel,
+    next: nextThemeLabel,
+  });
+  const settingsTitle = settingsOpen
+    ? t("toolbar.settingsActive")
+    : t("toolbar.settings");
+  const clipboardTitle = clipboardOpen
+    ? t("toolbar.clipboardActive")
+    : t("toolbar.clipboard");
 
   return (
     <div className="search-row relative z-10 flex h-16 items-center gap-3.5 pl-[22px] pr-[15px]">
@@ -61,8 +76,8 @@ export const SearchBar = memo(function SearchBar({
         type="text"
         value={query}
         onChange={(event) => onQueryChange(event.target.value)}
-        placeholder="Search anything..."
-        aria-label="Search anything"
+        placeholder={t("search.placeholder")}
+        aria-label={t("search.aria")}
         role="combobox"
         aria-expanded={Boolean(activeResultId)}
         aria-controls="lumen-results"
@@ -75,13 +90,13 @@ export const SearchBar = memo(function SearchBar({
         enterKeyHint="go"
       />
 
-      <div className="flex shrink-0 items-center gap-1.5">
+      <div className="flex shrink-0 items-center gap-1">
         <AnimatePresence initial={false}>
           {loading && (
             <motion.span
               key="search-loading"
               role="status"
-              aria-label="Searching"
+              aria-label={t("search.loading")}
               className="flex h-8 w-5 items-center justify-center"
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
@@ -99,8 +114,8 @@ export const SearchBar = memo(function SearchBar({
               key="clear"
               type="button"
               tabIndex={-1}
-              aria-label="Clear search"
-              title="Clear search"
+              aria-label={t("search.clear")}
+              title={t("search.clear")}
               className="clear-button flex h-6 w-6 items-center justify-center rounded-full text-[var(--control-text)]"
               initial={{ opacity: 0, scale: 0.72 }}
               animate={{ opacity: 1, scale: 1 }}
@@ -117,7 +132,22 @@ export const SearchBar = memo(function SearchBar({
         <button
           type="button"
           tabIndex={-1}
-          className={`theme-button settings-button flex h-8 w-8 items-center justify-center rounded-full text-[var(--control-text)] ${
+          className={`theme-button toolbar-button flex h-8 w-8 items-center justify-center rounded-full text-[var(--control-text)] ${
+            clipboardOpen ? "is-active" : ""
+          }`}
+          aria-label={clipboardTitle}
+          aria-pressed={clipboardOpen}
+          title={clipboardTitle}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={onToggleClipboard}
+        >
+          <ClipboardIcon className="h-[17px] w-[17px]" />
+        </button>
+
+        <button
+          type="button"
+          tabIndex={-1}
+          className={`theme-button toolbar-button flex h-8 w-8 items-center justify-center rounded-full text-[var(--control-text)] ${
             settingsOpen ? "is-active" : ""
           }`}
           aria-label={settingsTitle}
@@ -132,7 +162,7 @@ export const SearchBar = memo(function SearchBar({
         <button
           type="button"
           tabIndex={-1}
-          className="theme-button flex h-8 w-8 items-center justify-center rounded-full text-[var(--control-text)]"
+          className="theme-button toolbar-button flex h-8 w-8 items-center justify-center rounded-full text-[var(--control-text)]"
           aria-label={themeTitle}
           title={themeTitle}
           onMouseDown={(event) => event.preventDefault()}

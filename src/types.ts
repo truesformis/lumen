@@ -1,4 +1,19 @@
-export type ResultKind = "application" | "file" | "folder" | "web";
+export type ResultKind = "application" | "file" | "folder" | "web" | "smart";
+
+export type SmartCategory = "calculator" | "conversion" | "currency";
+
+/** Extra information for calculator, conversion and currency results. */
+export interface SmartInfo {
+  category: SmartCategory;
+  badge: string;
+  copyValue: string;
+  status: string | null;
+  statusLabel: string | null;
+  detail: string | null;
+  provider: string | null;
+  rateDate: string | null;
+  lastSuccessAt: number | null;
+}
 
 export type AppGlyph =
   | "notepad"
@@ -64,6 +79,12 @@ export interface SearchResult {
   excerpt?: string | null;
   /** True when the result matched inside the document, not its name. */
   contentMatch?: boolean;
+  /** Calculator, conversion and currency results. */
+  smart?: SmartInfo | null;
+  /** Live web results: favicon and optional thumbnail. */
+  faviconUrl?: string | null;
+  thumbnailUrl?: string | null;
+  domain?: string | null;
 }
 
 export interface DisplayResult extends SearchResult {
@@ -76,6 +97,8 @@ export interface ResultSection {
   id: string;
   kind: ResultKind;
   title: string;
+  /** Small right-aligned caption, for example the web search provider. */
+  hint?: string | null;
   results: DisplayResult[];
 }
 
@@ -281,4 +304,107 @@ export interface QuickLookPreview {
 export interface QuickLookError {
   code: string;
   message: string;
+}
+
+// ---------------------------------------------------------------------------
+// Milestone 7: clipboard history, smart results, currency and web search
+// ---------------------------------------------------------------------------
+
+export interface SmartResultBackend {
+  id: string;
+  category: SmartCategory;
+  title: string;
+  subtitle: string;
+  badge: string;
+  copyValue: string;
+  status: string | null;
+  statusLabel: string | null;
+  detail: string | null;
+  provider: string | null;
+  rateDate: string | null;
+  lastSuccessAt: number | null;
+}
+
+export interface WebResultBackend {
+  id: string;
+  title: string;
+  url: string;
+  description: string;
+  domain: string;
+  faviconUrl: string | null;
+  thumbnailUrl: string | null;
+}
+
+export interface WebSearchResponse {
+  /** "ok", "disabled", "needs_key" or "error" */
+  status: string;
+  message: string | null;
+  provider: string;
+  providerLabel: string;
+  results: WebResultBackend[];
+  fetchedAt: number | null;
+  cached: boolean;
+  language: string;
+}
+
+export interface WebProviderInfo {
+  id: string;
+  label: string;
+  requiresKey: boolean;
+  description: string;
+  pricing: string;
+  setupUrl: string;
+  free: boolean;
+}
+
+export interface WebSettings {
+  enabled: boolean;
+  provider: string;
+  language: string;
+  hasApiKey: boolean;
+  providers: WebProviderInfo[];
+}
+
+export interface ClipboardEntry {
+  id: number;
+  /** "text", "image" or "files" */
+  kind: string;
+  preview: string;
+  text: string | null;
+  filePaths: string[];
+  imageWidth: number;
+  imageHeight: number;
+  hasImage: boolean;
+  byteSize: number;
+  sourceApp: string;
+  pinned: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ClipboardSettings {
+  enabled: boolean;
+  retentionDays: number;
+  excludedApps: string[];
+}
+
+export interface ClipboardCopyOutcome {
+  ok: boolean;
+  kind: string | null;
+  message: string | null;
+}
+
+export interface CurrencyStatus {
+  providerName: string;
+  providerUrl: string;
+  ratesCount: number;
+  rateDate: string | null;
+  lastSuccessAt: number | null;
+  lastAttemptAt: number | null;
+  lastError: string | null;
+  autoRefresh: boolean;
+  /** "current", "cached", "failed" or "unavailable" */
+  status: string;
+  statusLabel: string;
+  currencies: string[];
 }

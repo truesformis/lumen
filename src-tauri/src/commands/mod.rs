@@ -1,10 +1,13 @@
 //! Tauri commands exposed to the React frontend.
 
 pub mod applications;
+pub mod clipboard;
 pub mod files;
 pub mod indexing;
 pub mod quicklook;
 pub mod search;
+pub mod smart;
+pub mod websearch;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -34,6 +37,35 @@ pub struct OpenRequest {
 pub struct OpenOutcome {
     pub opened: bool,
     pub message: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextCopyOutcome {
+    pub ok: bool,
+    pub message: Option<String>,
+}
+
+/// Copy plain text (for example a calculator or conversion result) to the
+/// Windows clipboard.
+#[tauri::command]
+pub fn copy_text(text: String) -> TextCopyOutcome {
+    if text.len() > 2 * 1024 * 1024 {
+        return TextCopyOutcome {
+            ok: false,
+            message: Some("The text is too large to copy.".into()),
+        };
+    }
+    match system::copy_text_to_clipboard(&text) {
+        Ok(()) => TextCopyOutcome {
+            ok: true,
+            message: None,
+        },
+        Err(message) => TextCopyOutcome {
+            ok: false,
+            message: Some(message),
+        },
+    }
 }
 
 /// Called by the frontend once its listeners are installed. This closes the

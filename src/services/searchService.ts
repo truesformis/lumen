@@ -1,4 +1,3 @@
-import { WEB_PROVIDERS } from "../data/demoDataset";
 import { documentIconForExtension } from "../lib/fileIcons";
 import type {
   BackendSearchItem,
@@ -7,18 +6,39 @@ import type {
   ResultSection,
   SearchResponse,
   SearchResult,
+  SmartCategory,
 } from "../types";
 
-const SECTION_TITLES: Record<ResultKind, string> = {
-  application: "Applications",
-  file: "Files",
-  folder: "Files",
-  web: "Web Searches",
+export interface ResponseLabels {
+  applications: string;
+  files: string;
+  documents: string;
+  web: string;
+  calculator: string;
+  conversion: string;
+  currency: string;
+}
+
+const DEFAULT_LABELS: ResponseLabels = {
+  applications: "Applications",
+  files: "Files",
+  documents: "In Documents",
+  web: "Web",
+  calculator: "Calculator",
+  conversion: "Conversion",
+  currency: "Currency",
 };
 
-const CONTENT_SECTION_TITLE = "In Documents";
+export interface ResponseExtras {
+  smartResults?: SearchResult[];
+  webResults?: SearchResult[];
+  webHint?: string | null;
+  labels?: Partial<ResponseLabels>;
+}
 
 const EMPTY_RESPONSE: SearchResponse = { sections: [], flat: [] };
+
+const SMART_ORDER: SmartCategory[] = ["calculator", "conversion", "currency"];
 
 /** Convert a backend search row into the existing UI result model. */
 export function mapBackendItem(item: BackendSearchItem): SearchResult {
@@ -88,19 +108,42 @@ export function isWebWorthyQuery(query: string): boolean {
 }
 
 /**
- * Combine real local results from SQLite with the existing web providers.
- * Web rows appear immediately while the backend answers.
+ * Combine local SQLite results with calculator/conversion results and live
+ * web results. Smart results come first because they answer the whole query;
+ * local sections keep the same structure as before.
  */
 export function buildResponse(
   localResults: SearchResult[],
   rawQuery: string,
+  extras: ResponseExtras = {},
 ): SearchResponse {
   const displayQuery = rawQuery.trim().replace(/\s+/g, " ");
   if (!displayQuery) {
     return EMPTY_RESPONSE;
   }
+  const labels = { ...DEFAULT_LABELS, ...extras.labels };
   const sections: ResultSection[] = [];
   let index = 0;
+
+  // Calculator, unit conversion and currency results.
+  const smartResults = extras.smartResults ?? [];
+  for (const category of SMART_ORDER) {
+    const items = smartResults.filter((item) => item.smart?.category === category);
+    if (items.length === 0) {
+      continue;
+    }
+    const title =
+      category === "calculator"
+        ? labels.calculator
+        : category === "conversion"
+          ? labels.conversion
+          : labels.currency;
+    const results: DisplayResult[] = items.map((item) => ({
+      ...item,
+      index: index++,
+    }));
+    sections.push({ id: `smart-${category}`, kind: "smart", title, results });
+  }
 
   // Three local sections: Applications, Files (files matched by name and
   // folders) and In Documents (body matches). Applications stay visually and
@@ -108,20 +151,20 @@ export function buildResponse(
   const fileResults = localResults.filter((item) => item.kind === "file");
   const localGroups: Array<{
     id: string;
-    kind: Exclude<ResultKind, "web">;
+    kind: Exclude<ResultKind, "web" | "smart">;
     title: string;
     items: SearchResult[];
   }> = [
     {
       id: "application",
       kind: "application",
-      title: SECTION_TITLES.application,
+      title: labels.applications,
       items: localResults.filter((item) => item.kind === "application"),
     },
     {
       id: "file",
       kind: "file",
-      title: SECTION_TITLES.file,
+      title: labels.files,
       items: localResults.filter(
         (item) => item.kind === "folder" || (item.kind === "file" && !item.contentMatch),
       ),
@@ -129,7 +172,7 @@ export function buildResponse(
     {
       id: "content",
       kind: "file",
-      title: CONTENT_SECTION_TITLE,
+      title: labels.documents,
       items: fileResults.filter((item) => item.contentMatch),
     },
   ];
@@ -144,26 +187,20 @@ export function buildResponse(
     sections.push({ id: group.id, kind: group.kind, title: group.title, results });
   }
 
-  if (isWebWorthyQuery(displayQuery)) {
-    const encodedQuery = encodeURIComponent(displayQuery);
-    const providerCount = localResults.length > 0 ? 2 : WEB_PROVIDERS.length;
-    const webResults: DisplayResult[] = WEB_PROVIDERS.slice(
-      0,
-      providerCount,
-    ).map((provider, offset) => ({
-      id: provider.id,
-      kind: "web",
-      title: provider.buildTitle(displayQuery),
-      subtitle: provider.subtitle,
-      meta: provider.meta,
-      target: provider.buildUrl(encodedQuery),
-      icon: { type: "web", provider: provider.provider },
-      index: index + offset,
+  // Live web results come from the configured provider only.
+  const webResults = extras.webResults ?? [];
+  if (webResults.length > 0) {
+    const results: DisplayResult[] = webResults.map((item) => ({
+      ...item,
+      index: index++,
     }));
-    if (webResults.length > 0) {
-      sections.push({ id: "web", kind: "web", title: SECTION_TITLES.web, results: webResults });
-      index += webResults.length;
-    }
+    sections.push({
+      id: "web",
+      kind: "web",
+      title: labels.web,
+      hint: extras.webHint ?? null,
+      results,
+    });
   }
 
   return {

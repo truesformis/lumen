@@ -41,11 +41,16 @@ pub fn get_settings(
 }
 
 #[tauri::command]
-pub async fn pick_folder() -> Option<String> {
-    tauri::async_runtime::spawn_blocking(system::pick_folder_dialog)
+pub async fn pick_folder(app: tauri::AppHandle) -> Option<String> {
+    // The native folder picker takes focus away from Lumen. Keep the window
+    // open while it is shown so click-outside-to-close does not hide Lumen.
+    crate::window::begin_modal(&app);
+    let picked = tauri::async_runtime::spawn_blocking(system::pick_folder_dialog)
         .await
         .ok()
-        .flatten()
+        .flatten();
+    crate::window::end_modal(&app);
+    picked
 }
 
 #[tauri::command]

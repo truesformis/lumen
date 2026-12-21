@@ -1,7 +1,8 @@
-//! Main window lifecycle: framing, placement, monitor selection, visibility
-//! and native window styling.
+//! Main window lifecycle: framing, placement, monitor selection, visibility,
+//! blur-to-close and native window styling.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
 
@@ -21,17 +22,77 @@ pub const CORNER_RADIUS: f64 = 20.0;
 pub const EVENT_OPENED: &str = "lumen://opened";
 pub const EVENT_DISMISS_REQUEST: &str = "lumen://dismiss-request";
 
-/// Shared mutable state for the current logical content height.
+/// Focus is ignored for a short moment after showing, so window transitions
+/// and the initial activation cannot close Lumen by accident.
+const SHOW_BLUR_GRACE_MS: u64 = 450;
+
+/// Shared mutable state for the current logical content height and blur rules.
 pub struct AppState {
     content_height: AtomicU32,
+    /// Unix milliseconds before which a focus loss must not hide Lumen.
+    ignore_blur_until: AtomicU64,
+    /// Number of Lumen-owned native modal dialogs currently open.
+    modal_depth: AtomicU32,
 }
 
 impl Default for AppState {
     fn default() -> Self {
         Self {
             content_height: AtomicU32::new(EMPTY_HEIGHT as u32),
+            ignore_blur_until: AtomicU64::new(0),
+            modal_depth: AtomicU32::new(0),
         }
     }
+}
+
+fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Keep Lumen open while one of its own native dialogs (for example the
+/// folder picker) has focus.
+pub fn begin_modal(app: &AppHandle) {
+    if let Some(state) = app.try_state::<AppState>() {
+        state.modal_depth.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+pub fn end_modal(app: &AppHandle) {
+    if let Some(state) = app.try_state::<AppState>() {
+        let _ = state
+            .modal_depth
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |value| {
+                Some(value.saturating_sub(1))
+            });
+        // The dialog closing returns focus to Lumen; do not treat the
+        // activation change as a click outside.
+        state
+            .ignore_blur_until
+            .store(now_millis() + 300, Ordering::SeqCst);
+    }
+}
+
+fn should_hide_on_blur(app: &AppHandle) -> bool {
+    let Some(state) = app.try_state::<AppState>() else {
+        return false;
+    };
+    if state.modal_depth.load(Ordering::SeqCst) > 0 {
+        return false;
+    }
+    if now_millis() < state.ignore_blur_until.load(Ordering::SeqCst) {
+        return false;
+    }
+    let Some(window) = app.get_webview_window("main") else {
+        return false;
+    };
+    if !window.is_visible().unwrap_or(false) {
+        return false;
+    }
+    // Do not hide while the pointer is captured by a Lumen-owned popup.
+    true
 }
 
 fn hwnd_of(window: &WebviewWindow) -> Result<isize, String> {
@@ -46,15 +107,25 @@ pub fn prepare(window: &WebviewWindow) -> Result<(), String> {
     let hwnd = hwnd_of(window)?;
     system_setup(hwnd);
 
-    // Keep Lumen alive in the background when a close is requested (for
-    // example Alt+F4). Only hiding is allowed; the process exits when the user
-    // ends it from Task Manager.
-    let window_for_close = window.clone();
-    window.on_window_event(move |event| {
-        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+    let app_handle = window.app_handle().clone();
+    window.on_window_event(move |event| match event {
+        // Keep Lumen alive in the background when a close is requested (for
+        // example Alt+F4). Only hiding is allowed; the process exits when the
+        // user ends it from Task Manager.
+        tauri::WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
-            let _ = window_for_close.hide();
+            hide(&app_handle);
         }
+        // Clicking anywhere outside Lumen (another window, the desktop, the
+        // taskbar) moves focus away from our window and hides it immediately.
+        // Settings, Clipboard History and all other Lumen panels live inside
+        // this same window, so clicking them never triggers this path.
+        tauri::WindowEvent::Focused(false) => {
+            if should_hide_on_blur(&app_handle) {
+                hide(&app_handle);
+            }
+        }
+        _ => {}
     });
 
     Ok(())
@@ -71,7 +142,7 @@ fn system_setup(hwnd: isize) {
     let _ = hwnd;
 }
 
-/// Center the window on one display and apply its size and rounded region.
+/// Center the window on one display and apply its size.
 /// Returns the logical height after clamping to the display work area.
 pub fn place_and_center(
     window: &WebviewWindow,
@@ -121,15 +192,6 @@ pub fn place_and_center(
         window
             .set_position(PhysicalPosition::new(x, y))
             .map_err(|error| format!("could not position window: {error}"))?;
-
-        // Apply the clipped region on the event loop after the resize and move
-        // are processed, so the client rect reflects the new size.
-        let radius = CORNER_RADIUS * scale;
-        window
-            .run_on_main_thread(move || {
-                crate::system::apply_rounded_region(hwnd, radius);
-            })
-            .map_err(|error| format!("could not apply window region: {error}"))?;
         crate::system::hide_from_taskbar(hwnd);
 
         Ok(clamped_height)
@@ -145,6 +207,9 @@ pub fn show(app: &AppHandle) {
     // Every open starts from the quiet empty state.
     if let Some(state) = app.try_state::<AppState>() {
         state.content_height.store(EMPTY_HEIGHT as u32, Ordering::Relaxed);
+        state
+            .ignore_blur_until
+            .store(now_millis() + SHOW_BLUR_GRACE_MS, Ordering::SeqCst);
     }
 
     if let Err(error) = place_and_center(&window, WINDOW_WIDTH, EMPTY_HEIGHT, true) {
@@ -159,23 +224,15 @@ pub fn show(app: &AppHandle) {
     // Re-assert native styling after the window becomes visible. Hiding a
     // window can reset DWM/taskbar style state on some Windows builds.
     if let Ok(hwnd) = hwnd_of(&window) {
-        let radius = CORNER_RADIUS * window.scale_factor().unwrap_or(1.0);
         #[cfg(target_os = "windows")]
         {
             crate::system::hide_from_taskbar(hwnd);
             crate::system::prefer_round_corners(hwnd);
             crate::system::strip_native_caption(hwnd);
-            // Queue after show and the placement resize so the region uses the
-            // final client rect.
-            if let Err(error) = window.run_on_main_thread(move || {
-                crate::system::apply_rounded_region(hwnd, radius);
-            }) {
-                eprintln!("lumen: could not queue window region: {error}");
-            }
             crate::system::activate(hwnd);
         }
         #[cfg(not(target_os = "windows"))]
-        let _ = (hwnd, radius);
+        let _ = hwnd;
     }
 
     let _ = window.set_focus();
@@ -234,6 +291,12 @@ pub fn resize_to_content(app: &AppHandle, height_logical: f64) -> Result<(), Str
         state
             .content_height
             .store(requested.round() as u32, Ordering::Relaxed);
+    }
+
+    // Resizing while hidden (for example after a native blur-hide) must not
+    // make the window visible again or move it back on screen.
+    if !window.is_visible().unwrap_or(false) {
+        return Ok(());
     }
 
     place_and_center(&window, WINDOW_WIDTH, requested, false)?;

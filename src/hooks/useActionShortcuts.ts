@@ -36,7 +36,7 @@ export function useActionShortcuts({
         return;
       }
       const result = selected;
-      if (!result || result.kind === "web") {
+      if (!result || result.kind === "web" || result.kind === "smart") {
         return;
       }
 

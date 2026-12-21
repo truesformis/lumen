@@ -1,3 +1,4 @@
+mod clipboard;
 mod commands;
 mod database;
 mod fileops;
@@ -5,7 +6,9 @@ mod hotkeys;
 mod indexing;
 mod quicklook;
 mod search;
+mod smart;
 mod system;
+mod websearch;
 mod window;
 
 use std::sync::Arc;
@@ -29,10 +32,13 @@ pub fn run() {
         .manage(window::AppState::default())
         .manage(hotkeys::HotkeyState::default())
         .manage(Arc::new(quicklook::QuickLookService::new()))
+        .manage(Arc::new(smart::currency::CurrencyShared::new()))
+        .manage(Arc::new(websearch::WebShared::new()))
         .invoke_handler(tauri::generate_handler![
             commands::resize_window,
             commands::hide_window,
             commands::open_result,
+            commands::copy_text,
             commands::frontend_ready,
             commands::search::search_local,
             commands::indexing::index_status,
@@ -69,6 +75,23 @@ pub fn run() {
             commands::files::extract_zip,
             commands::files::clipboard_has_files,
             commands::quicklook::quicklook_preview,
+            commands::clipboard::clipboard_get_settings,
+            commands::clipboard::clipboard_update_settings,
+            commands::clipboard::clipboard_history_list,
+            commands::clipboard::clipboard_entry_image,
+            commands::clipboard::clipboard_entry_copy,
+            commands::clipboard::clipboard_entry_set_pinned,
+            commands::clipboard::clipboard_entry_delete,
+            commands::clipboard::clipboard_history_clear,
+            commands::smart::smart_query,
+            commands::smart::currency_status,
+            commands::smart::currency_refresh,
+            commands::smart::currency_set_auto_refresh,
+            commands::websearch::web_get_settings,
+            commands::websearch::web_update_settings,
+            commands::websearch::web_set_api_key,
+            commands::websearch::web_clear_api_key,
+            commands::websearch::web_search,
         ])
         .setup(|app| {
             let window = app
@@ -92,8 +115,24 @@ pub fn run() {
                     .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
             }
             let manager = indexing::IndexManager::start(app.handle().clone(), db.clone());
-            app.manage(db);
+            app.manage(db.clone());
             app.manage(manager);
+
+            // Clipboard History monitor (local only, respects settings).
+            let clipboard_shared = clipboard::start_monitor(app.handle().clone(), db.clone());
+            app.manage(clipboard_shared);
+
+            // Refresh cached exchange rates when due, without blocking startup.
+            let currency_shared = app
+                .state::<Arc<smart::currency::CurrencyShared>>()
+                .inner()
+                .clone();
+            smart::currency::refresh_in_background(
+                app.handle().clone(),
+                db.clone(),
+                &currency_shared,
+                false,
+            );
 
             if let Err(error) = hotkeys::activate(app.handle()) {
                 // Keep Lumen usable even when Alt+Space cannot be captured:
