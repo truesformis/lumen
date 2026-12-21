@@ -3,6 +3,7 @@ mod commands;
 mod database;
 mod extensions;
 mod fileops;
+mod hashing;
 mod hotkeys;
 mod indexing;
 mod logging;
@@ -150,6 +151,13 @@ pub fn run() {
             commands::extensions::extensions_open_folder,
             commands::extensions::extensions_search,
             commands::extensions::extension_command_execute,
+            commands::extensions::extensions_pick_zip,
+            commands::extensions::extensions_install_zip,
+            commands::extensions::extensions_install_folder,
+            commands::extensions::extensions_remove,
+            commands::extensions::extensions_approve_permissions,
+            commands::extensions::extensions_get_config,
+            commands::extensions::extensions_update_config,
             commands::updater::update_status,
             commands::updater::update_check,
             commands::updater::update_download_and_install,

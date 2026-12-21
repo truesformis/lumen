@@ -1,0 +1,44 @@
+{
+  "manifestVersion": 2,
+  "id": "unit-tools",
+  "name": "Unit Tools",
+  "version": "1.0.0",
+  "description": "Convert length, mass, temperature, data, speed and other units with the Lumen conversion engine.",
+  "author": "Lumen",
+  "icon": "icon.svg",
+  "lumen": {
+    "minVersion": "0.1.0",
+    "apiVersion": 1
+  },
+  "localization": {
+    "defaultLanguage": "en",
+    "languages": ["en", "it", "de"]
+  },
+  "permissions": ["commands", "clipboard:write"],
+  "commands": [
+    {
+      "id": "convert",
+      "trigger": "convert",
+      "acceptsQuery": true,
+      "title": {"en": "Convert units", "it": "Converti unità", "de": "Einheiten umrechnen"},
+      "description": {"en": "Convert units, for example: convert 10 km to miles", "it": "Converti unità, per esempio: converti 10 km in miglia", "de": "Einheiten umrechnen, zum Beispiel: umrechnen 10 km in meilen"},
+      "action": {"type": "handler", "handler": "unit.convert"}
+    },
+    {
+      "id": "converti",
+      "trigger": "converti",
+      "acceptsQuery": true,
+      "title": {"en": "Converti unità", "it": "Converti unità", "de": "Einheiten umrechnen"},
+      "description": {"en": "Convert units, for example: converti 10 km in miglia", "it": "Converti unità, per esempio: converti 10 km in miglia", "de": "Einheiten umrechnen, zum Beispiel: umrechnen 10 km in meilen"},
+      "action": {"type": "handler", "handler": "unit.convert"}
+    },
+    {
+      "id": "umrechnen",
+      "trigger": "umrechnen",
+      "acceptsQuery": true,
+      "title": {"en": "Convert units", "it": "Converti unità", "de": "Einheiten umrechnen"},
+      "description": {"en": "Convert units, for example: umrechnen 10 km in meilen", "it": "Converti unità, per esempio: converti 10 km in miglia", "de": "Einheiten umrechnen, zum Beispiel: umrechnen 10 km in meilen"},
+      "action": {"type": "handler", "handler": "unit.convert"}
+    }
+  ]
+}

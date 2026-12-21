@@ -1,0 +1,84 @@
+{
+  "manifestVersion": 2,
+  "id": "developer-tools",
+  "name": "Developer Tools",
+  "version": "1.0.0",
+  "description": "Generate UUIDs, encode or decode Base64 and URLs, compute SHA-256 hashes and format or validate JSON locally.",
+  "author": "Lumen",
+  "icon": "icon.svg",
+  "lumen": {
+    "minVersion": "0.1.0",
+    "apiVersion": 1
+  },
+  "localization": {
+    "defaultLanguage": "en",
+    "languages": ["en", "it", "de"]
+  },
+  "permissions": ["commands", "clipboard:write"],
+  "commands": [
+    {
+      "id": "uuid",
+      "trigger": "uuid",
+      "acceptsQuery": true,
+      "title": {"en": "Generate UUID", "it": "Genera UUID", "de": "UUID erzeugen"},
+      "description": {"en": "Generate a random UUID v4 and copy it", "it": "Genera un UUID v4 casuale e lo copia", "de": "Erzeugt eine zufällige UUID v4 und kopiert sie"},
+      "action": {"type": "handler", "handler": "dev.uuid"}
+    },
+    {
+      "id": "base64-encode",
+      "trigger": "base64 encode",
+      "acceptsQuery": true,
+      "title": {"en": "Encode Base64", "it": "Codifica Base64", "de": "Base64 kodieren"},
+      "description": {"en": "Encode text as Base64", "it": "Codifica il testo in Base64", "de": "Text als Base64 kodieren"},
+      "action": {"type": "handler", "handler": "dev.base64.encode"}
+    },
+    {
+      "id": "base64-decode",
+      "trigger": "base64 decode",
+      "acceptsQuery": true,
+      "title": {"en": "Decode Base64", "it": "Decodifica Base64", "de": "Base64 dekodieren"},
+      "description": {"en": "Decode Base64 text", "it": "Decodifica testo Base64", "de": "Base64-Text dekodieren"},
+      "action": {"type": "handler", "handler": "dev.base64.decode"}
+    },
+    {
+      "id": "url-encode",
+      "trigger": "url encode",
+      "acceptsQuery": true,
+      "title": {"en": "Encode URL", "it": "Codifica URL", "de": "URL kodieren"},
+      "description": {"en": "Percent-encode text for URLs", "it": "Codifica il testo in percentuale per URL", "de": "Text prozentkodiert für URLs"},
+      "action": {"type": "handler", "handler": "dev.url.encode"}
+    },
+    {
+      "id": "url-decode",
+      "trigger": "url decode",
+      "acceptsQuery": true,
+      "title": {"en": "Decode URL", "it": "Decodifica URL", "de": "URL dekodieren"},
+      "description": {"en": "Decode percent-encoded URL text", "it": "Decodifica testo URL con codifica percentuale", "de": "Prozentkodierten URL-Text dekodieren"},
+      "action": {"type": "handler", "handler": "dev.url.decode"}
+    },
+    {
+      "id": "sha256",
+      "trigger": "sha256",
+      "acceptsQuery": true,
+      "title": {"en": "SHA-256 Hash", "it": "Hash SHA-256", "de": "SHA-256-Hash"},
+      "description": {"en": "Compute the SHA-256 hash of the text", "it": "Calcola l'hash SHA-256 del testo", "de": "SHA-256-Hash des Textes berechnen"},
+      "action": {"type": "handler", "handler": "dev.sha256"}
+    },
+    {
+      "id": "json-format",
+      "trigger": "json format",
+      "acceptsQuery": true,
+      "title": {"en": "Format JSON", "it": "Formatta JSON", "de": "JSON formatieren"},
+      "description": {"en": "Pretty-print JSON text", "it": "Formatta il testo JSON", "de": "JSON-Text einrücken"},
+      "action": {"type": "handler", "handler": "dev.json.format"}
+    },
+    {
+      "id": "json-validate",
+      "trigger": "json validate",
+      "acceptsQuery": true,
+      "title": {"en": "Validate JSON", "it": "Valida JSON", "de": "JSON validieren"},
+      "description": {"en": "Check whether text is valid JSON", "it": "Verifica se il testo è JSON valido", "de": "Prüfen, ob Text gültiges JSON ist"},
+      "action": {"type": "handler", "handler": "dev.json.validate"}
+    }
+  ]
+}

@@ -12,7 +12,11 @@ import type {
   CommandArgs,
   CommandOutcome,
   CurrencyStatus,
+  ExtensionCommandOutcome,
+  ExtensionConfigUpdate,
+  ExtensionConfigView,
   ExtensionInfo,
+  ExtensionInstallOutcome,
   FileActionOutcome,
   GeneralPatch,
   IndexStatus,
@@ -368,8 +372,67 @@ export async function extensionsSearch(
 export async function extensionCommandExecute(
   id: string,
   lang: string,
-): Promise<string> {
-  return invoke<string>("extension_command_execute", { id, lang });
+  query?: string,
+): Promise<ExtensionCommandOutcome> {
+  return invoke<ExtensionCommandOutcome>("extension_command_execute", {
+    id,
+    lang,
+    query: query ?? null,
+  });
+}
+
+export async function extensionsPickZip(): Promise<string | null> {
+  return invoke<string | null>("extensions_pick_zip");
+}
+
+export async function extensionsInstallZip(
+  path: string,
+  confirmReplace = false,
+  acceptNewPermissions = false,
+): Promise<ExtensionInstallOutcome> {
+  return invoke<ExtensionInstallOutcome>("extensions_install_zip", {
+    path,
+    confirmReplace,
+    acceptNewPermissions,
+  });
+}
+
+export async function extensionsInstallFolder(
+  path: string,
+  confirmReplace = false,
+  acceptNewPermissions = false,
+): Promise<ExtensionInstallOutcome> {
+  return invoke<ExtensionInstallOutcome>("extensions_install_folder", {
+    path,
+    confirmReplace,
+    acceptNewPermissions,
+  });
+}
+
+export async function extensionsRemove(
+  id: string,
+  confirmed: boolean,
+): Promise<ExtensionInfo[]> {
+  return invoke<ExtensionInfo[]>("extensions_remove", { id, confirmed });
+}
+
+export async function extensionsApprovePermissions(
+  id: string,
+): Promise<ExtensionInfo[]> {
+  return invoke<ExtensionInfo[]>("extensions_approve_permissions", { id });
+}
+
+export async function extensionsGetConfig(
+  id: string,
+): Promise<ExtensionConfigView> {
+  return invoke<ExtensionConfigView>("extensions_get_config", { id });
+}
+
+export async function extensionsUpdateConfig(
+  id: string,
+  update: ExtensionConfigUpdate,
+): Promise<ExtensionConfigView> {
+  return invoke<ExtensionConfigView>("extensions_update_config", { id, update });
 }
 
 export async function updateStatus(): Promise<UpdateStatus> {

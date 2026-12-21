@@ -9,6 +9,7 @@ import type {
 } from "../../types";
 import { ClipboardSettingsTab } from "./ClipboardSettingsTab";
 import { CurrencySettingsTab } from "./CurrencySettingsTab";
+import { ExtensionsSettingsTab } from "./ExtensionsSettingsTab";
 import { GeneralSettingsTab } from "./GeneralSettingsTab";
 import { SearchSettingsTab } from "./SearchSettingsTab";
 import { SystemSettingsTab } from "./SystemSettingsTab";
@@ -19,6 +20,7 @@ export type SettingsTab =
   | "search"
   | "clipboard"
   | "web"
+  | "extensions"
   | "currency"
   | "system";
 
@@ -38,6 +40,7 @@ const TABS: { id: SettingsTab; label: StringKey }[] = [
   { id: "search", label: "settings.tab.search" },
   { id: "clipboard", label: "settings.tab.clipboard" },
   { id: "web", label: "settings.tab.web" },
+  { id: "extensions", label: "settings.tab.extensions" },
   { id: "currency", label: "settings.tab.currency" },
   { id: "system", label: "settings.tab.system" },
 ];
@@ -153,6 +156,7 @@ export function SettingsPanel({
         )}
         {tab === "clipboard" && <ClipboardSettingsTab onToast={onToast} />}
         {tab === "web" && <WebSettingsTab onToast={onToast} />}
+        {tab === "extensions" && <ExtensionsSettingsTab onToast={onToast} />}
         {tab === "currency" && <CurrencySettingsTab onToast={onToast} />}
         {tab === "system" && overview && (
           <SystemSettingsTab

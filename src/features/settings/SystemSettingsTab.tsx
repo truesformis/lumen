@@ -8,8 +8,6 @@ import {
   listenToUpdateProgress,
 } from "../../services/windowService";
 import type {
-  ExtensionInfo,
-  LocalizedText,
   SettingsOverview,
   ToastMessage,
   UpdateProgress,
@@ -23,27 +21,19 @@ interface SystemSettingsTabProps {
   onToast: (tone: ToastMessage["tone"], text: string) => void;
 }
 
-function resolveLocalized(text: LocalizedText, locale: string): string {
-  if (locale === "it" && text.it) return text.it;
-  if (locale === "de" && text.de) return text.de;
-  return text.en;
-}
-
-/** Version, updates, logs, reset, exit and extension management. */
+/** Version, updates, logs, reset and exit. */
 export function SystemSettingsTab({
   overview,
   checkUpdatesSignal,
   onOverviewUpdated,
   onToast,
 }: SystemSettingsTabProps) {
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
   const [version, setVersion] = useState<string | null>(null);
   const [update, setUpdate] = useState<UpdateStatus | null>(null);
   const [progress, setProgress] = useState<UpdateProgress | null>(null);
   const [checking, setChecking] = useState(false);
   const [installing, setInstalling] = useState(false);
-  const [extensions, setExtensions] = useState<ExtensionInfo[] | null>(null);
-  const [extBusy, setExtBusy] = useState<string | null>(null);
   const [resetArmed, setResetArmed] = useState(false);
   const [resetting, setResetting] = useState(false);
 
@@ -67,12 +57,6 @@ export function SystemSettingsTab({
       })
       .catch(() => undefined);
     void refreshUpdate();
-    void lumenApi
-      .extensionsList()
-      .then((list) => {
-        if (!cancelled) setExtensions(list);
-      })
-      .catch((error) => console.error("Lumen: extensions_list failed", error));
     return () => {
       cancelled = true;
     };
@@ -201,54 +185,6 @@ export function SystemSettingsTab({
       onToast("warning", typeof error === "string" ? error : t("system.resetFailed"));
     } finally {
       setResetting(false);
-    }
-  };
-
-  const reloadExtensions = async (successMessage?: string) => {
-    if (extBusy) {
-      return;
-    }
-    setExtBusy("reload");
-    try {
-      setExtensions(await lumenApi.extensionsReload());
-      if (successMessage) {
-        onToast("info", successMessage);
-      }
-    } catch (error) {
-      console.error("Lumen: extensions_reload failed", error);
-      onToast("warning", typeof error === "string" ? error : t("system.extensionsToggleError"));
-    } finally {
-      setExtBusy(null);
-    }
-  };
-
-  const handleToggleExtension = async (id: string, enabled: boolean) => {
-    if (extBusy) {
-      return;
-    }
-    setExtBusy(id);
-    try {
-      setExtensions(await lumenApi.extensionsSetEnabled(id, enabled));
-    } catch (error) {
-      console.error("Lumen: extensions_set_enabled failed", error);
-      onToast(
-        "warning",
-        typeof error === "string" ? error : t("system.extensionsToggleError"),
-      );
-    } finally {
-      setExtBusy(null);
-    }
-  };
-
-  const handleOpenExtensionsFolder = async () => {
-    try {
-      await lumenApi.extensionsOpenFolder();
-    } catch (error) {
-      console.error("Lumen: extensions_open_folder failed", error);
-      onToast(
-        "warning",
-        typeof error === "string" ? error : t("system.extensionsFolderError"),
-      );
     }
   };
 
@@ -413,102 +349,6 @@ export function SystemSettingsTab({
         </div>
       </section>
 
-      <section className="settings-section settings-section--last">
-        <div className="settings-section-title">
-          {t("system.extensions")}
-          <span className="settings-section-actions">
-            <button
-              type="button"
-              className="settings-link"
-              onClick={() => void handleOpenExtensionsFolder()}
-            >
-              {t("system.extensionsFolder")}
-            </button>
-            <button
-              type="button"
-              className="settings-link"
-              disabled={extBusy !== null}
-              onClick={() => void reloadExtensions(t("system.extensionsReloaded"))}
-            >
-              {t("system.extensionsReload")}
-            </button>
-          </span>
-        </div>
-        <div className="settings-rowhint settings-rowhint--block">
-          {t("system.extensionsNote")}
-        </div>
-        {extensions === null && <span className="lumen-spinner" aria-hidden="true" />}
-        {extensions !== null && extensions.length === 0 && (
-          <div className="settings-empty">{t("system.extensionsNone")}</div>
-        )}
-        {extensions?.map((extension) => (
-          <div key={extension.id} className="extension-card">
-            <div className="extension-head">
-              <div className="min-w-0 flex-1">
-                <div className="settings-rowlabel">
-                  {extension.name}
-                  <span className="settings-badge">v{extension.version}</span>
-                  {extension.bundled && (
-                    <span className="settings-badge">Built-in</span>
-                  )}
-                </div>
-                <div className="settings-rowhint">{extension.description}</div>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={extension.enabled}
-                aria-label={extension.name}
-                className={`settings-switch ${extension.enabled ? "is-on" : ""}`}
-                disabled={!extension.valid || extBusy !== null}
-                onClick={() =>
-                  void handleToggleExtension(extension.id, !extension.enabled)
-                }
-              >
-                <span className="settings-switch-thumb" />
-              </button>
-            </div>
-            {!extension.valid && (
-              <div className="settings-inline-error">
-                {t("system.extensionsInvalid")}
-                {extension.error ? `: ${extension.error}` : ""}
-              </div>
-            )}
-            {extension.permissions.length > 0 && (
-              <div className="extension-meta">
-                <span className="settings-rowhint">
-                  {t("system.extensionsPermissions")}:
-                </span>
-                {extension.permissions.map((permission) => (
-                  <span key={permission} className="settings-chip extension-chip">
-                    {permission}
-                  </span>
-                ))}
-              </div>
-            )}
-            {extension.commands.length > 0 && (
-              <div className="extension-meta">
-                <span className="settings-rowhint">
-                  {t("system.extensionsCommands")}:
-                </span>
-                {extension.commands.map((command) => (
-                  <span key={command.id} className="extension-command">
-                    <code>{command.trigger}</code>{" "}
-                    {resolveLocalized(command.title, locale)}
-                  </span>
-                ))}
-              </div>
-            )}
-            {extension.providers.map((provider) => (
-              <div key={provider.id} className="settings-rowhint">
-                {provider.trigger
-                  ? `${provider.trigger} — ${provider.description}`
-                  : provider.description}
-              </div>
-            ))}
-          </div>
-        ))}
-      </section>
     </>
   );
 }

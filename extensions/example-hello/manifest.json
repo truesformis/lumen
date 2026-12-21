@@ -1,0 +1,27 @@
+{
+  "manifestVersion": 2,
+  "id": "example-hello",
+  "name": "Example Hello",
+  "version": "1.0.0",
+  "description": "Minimal example extension: opens the Lumen documentation page. Copy this folder to start a new extension.",
+  "author": "Your Name",
+  "icon": "icon.svg",
+  "lumen": {
+    "minVersion": "0.1.0",
+    "apiVersion": 1
+  },
+  "localization": {
+    "defaultLanguage": "en",
+    "languages": ["en"]
+  },
+  "permissions": ["commands", "links:example.com"],
+  "commands": [
+    {
+      "id": "hello",
+      "trigger": "hello example",
+      "title": {"en": "Open example page"},
+      "description": {"en": "Opens https://example.com/ in your browser"},
+      "action": {"type": "openUrl", "url": "https://example.com/"}
+    }
+  ]
+}

@@ -460,12 +460,28 @@ export default function App() {
             }
             if (payload.id.startsWith("ext:")) {
               try {
-                const message = await lumenApi.extensionCommandExecute(
+                const outcome = await lumenApi.extensionCommandExecute(
                   payload.id,
                   locale,
+                  query,
                 );
-                showToast("info", message);
-                if (payload.severity === "normal") {
+                if (outcome.copyValue) {
+                  const copied = await lumenApi.copyText(outcome.copyValue);
+                  if (copied.ok) {
+                    showToast(
+                      "info",
+                      t("smart.copied", { value: outcome.copyValue }),
+                    );
+                  } else {
+                    showToast(
+                      "warning",
+                      copied.message ?? t("smart.copyFailed"),
+                    );
+                  }
+                } else if (outcome.message) {
+                  showToast("info", outcome.message);
+                }
+                if (outcome.close) {
                   requestClose();
                 }
               } catch (error) {
@@ -554,7 +570,7 @@ export default function App() {
         openingRef.current = false;
       }
     },
-    [locale, requestClose, runSystemCommand, showToast, t],
+    [locale, query, requestClose, runSystemCommand, showToast, t],
   );
 
   const handleOpenResult = useCallback(
@@ -1283,7 +1299,7 @@ export default function App() {
     preference === "system" ? "light" : preference === "light" ? "dark" : "system";
 
   const webNotice = (() => {
-    if (!tauri || !webState.eligible || extensionResults.length > 0) {
+    if (!tauri || !webState.eligible) {
       return null;
     }
     if (webState.loading && !webState.response) {

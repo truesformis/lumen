@@ -1,19 +1,23 @@
-//! Extension foundation: declarative manifests, permission model, registry,
-//! search providers and simple commands.
+//! Extension ecosystem: versioned declarative manifests (v1 and v2),
+//! permission model, local registry, configuration with DPAPI secrets,
+//! search providers and safe built-in handlers.
 //!
-//! Extensions never run code. Each extension is a folder under
-//! `%APPDATA%\com.lumen.launcher\extensions\<id>\` with a validated
-//! `manifest.json`. A manifest may declare HTTPS search providers (GET URL
-//! template with static headers and JSON field paths) and commands that open
-//! an HTTPS link. Every network host and every link host must be listed in
-//! `permissions`. Errors in one manifest are isolated and shown in Settings;
-//! they never block other extensions or the core search.
+//! Extensions never run code from the extension folder. A manifest describes
+//! HTTPS search providers, link commands and a small set of audited built-in
+//! handlers (Developer Tools, Translator, Unit Tools). Every network host and
+//! link host must be listed in `permissions`.
+
+mod builtin;
+mod install;
+
+pub use install::ExtensionInstallOutcome;
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -22,16 +26,54 @@ use crate::smart::SmartResult;
 use crate::websearch::WebResult;
 
 pub const API_VERSION: u32 = 1;
-pub const MANIFEST_VERSION: u32 = 1;
+pub const MANIFEST_VERSION: u32 = 2;
 pub const EXAMPLE_ID: &str = "github-explorer";
-const EXAMPLE_MANIFEST: &str = include_str!("../../../extensions/github-explorer/manifest.json");
+pub const MAX_MANIFEST_BYTES: usize = 256 * 1024;
+
 const KEY_DISABLED: &str = "extensions.disabled";
+const KEY_CONFIG_PREFIX: &str = "extensions.config.";
+const KEY_SECRET_PREFIX: &str = "extensions.secret.";
+const KEY_APPROVED_PREFIX: &str = "extensions.approved.";
+const SEED_MARKER: &str = ".bundled-v2";
+
 const MAX_PROVIDERS: usize = 10;
 const MAX_COMMANDS: usize = 20;
+const MAX_ACTIONS: usize = 20;
+const MAX_CONFIG_FIELDS: usize = 20;
 const MAX_RESULTS_DEFAULT: u32 = 5;
 const MAX_RESULTS_LIMIT: u32 = 10;
 const MAX_TOTAL_RESULTS: usize = 12;
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+const MAX_ICON_BYTES: usize = 256 * 1024;
+
+struct BundledExtension {
+    id: &'static str,
+    manifest: &'static str,
+    icon: &'static str,
+}
+
+const BUNDLED: &[BundledExtension] = &[
+    BundledExtension {
+        id: "github-explorer",
+        manifest: include_str!("../../../extensions/github-explorer/manifest.json"),
+        icon: include_str!("../../../extensions/github-explorer/icon.svg"),
+    },
+    BundledExtension {
+        id: "developer-tools",
+        manifest: include_str!("../../../extensions/developer-tools/manifest.json"),
+        icon: include_str!("../../../extensions/developer-tools/icon.svg"),
+    },
+    BundledExtension {
+        id: "translator",
+        manifest: include_str!("../../../extensions/translator/manifest.json"),
+        icon: include_str!("../../../extensions/translator/icon.svg"),
+    },
+    BundledExtension {
+        id: "unit-tools",
+        manifest: include_str!("../../../extensions/unit-tools/manifest.json"),
+        icon: include_str!("../../../extensions/unit-tools/icon.svg"),
+    },
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -41,6 +83,16 @@ pub struct LocalizedText {
     pub it: Option<String>,
     #[serde(default)]
     pub de: Option<String>,
+}
+
+impl Default for LocalizedText {
+    fn default() -> Self {
+        Self {
+            en: String::new(),
+            it: None,
+            de: None,
+        }
+    }
 }
 
 impl LocalizedText {
@@ -90,12 +142,23 @@ pub struct SearchProvider {
     pub max_results: Option<u32>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandAction {
     #[serde(rename = "type")]
     pub action_type: String,
+    #[serde(default)]
     pub url: String,
+    #[serde(default)]
+    pub handler: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManifestAction {
+    pub id: String,
+    #[serde(flatten)]
+    pub action: CommandAction,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -106,17 +169,52 @@ pub struct ExtensionCommand {
     pub title: LocalizedText,
     #[serde(default)]
     pub description: LocalizedText,
-    pub action: CommandAction,
+    #[serde(default)]
+    pub action: Option<CommandAction>,
+    #[serde(default)]
+    pub action_id: Option<String>,
+    #[serde(default)]
+    pub accepts_query: bool,
 }
 
-impl Default for LocalizedText {
-    fn default() -> Self {
-        Self {
-            en: String::new(),
-            it: None,
-            de: None,
-        }
-    }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigOption {
+    pub value: String,
+    pub label: LocalizedText,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigField {
+    pub key: String,
+    #[serde(rename = "type")]
+    pub field_type: String,
+    pub label: LocalizedText,
+    #[serde(default)]
+    pub description: LocalizedText,
+    #[serde(default)]
+    pub default: Option<Value>,
+    #[serde(default)]
+    pub options: Vec<ConfigOption>,
+    #[serde(default)]
+    pub required: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigSchema {
+    #[serde(default)]
+    pub fields: Vec<ConfigField>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalizationMeta {
+    #[serde(default)]
+    pub default_language: Option<String>,
+    #[serde(default)]
+    pub languages: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -130,12 +228,35 @@ pub struct ExtensionManifest {
     pub description: String,
     #[serde(default)]
     pub author: String,
+    #[serde(default)]
+    pub icon: Option<String>,
     pub lumen: Compatibility,
+    #[serde(default)]
     pub permissions: Vec<String>,
     #[serde(default)]
     pub search_providers: Vec<SearchProvider>,
     #[serde(default)]
+    pub actions: Vec<ManifestAction>,
+    #[serde(default)]
     pub commands: Vec<ExtensionCommand>,
+    #[serde(default)]
+    pub configuration: Option<ConfigSchema>,
+    #[serde(default)]
+    pub localization: Option<LocalizationMeta>,
+}
+
+impl ExtensionManifest {
+    pub fn effective_action<'a>(&'a self, command: &'a ExtensionCommand) -> Option<&'a CommandAction> {
+        if let Some(action) = &command.action {
+            return Some(action);
+        }
+        command.action_id.as_deref().and_then(|id| {
+            self.actions
+                .iter()
+                .find(|action| action.id == id)
+                .map(|action| &action.action)
+        })
+    }
 }
 
 // ----------------------------------------------------------- permissions ----
@@ -146,6 +267,9 @@ pub enum Permission {
     Commands,
     Network(String),
     Links(String),
+    ClipboardRead,
+    ClipboardWrite,
+    FilesRead,
 }
 
 fn valid_hostname(host: &str) -> bool {
@@ -176,6 +300,9 @@ fn parse_permission(raw: &str) -> Result<Permission, String> {
     match raw {
         "search:provide" => Ok(Permission::SearchProvide),
         "commands" => Ok(Permission::Commands),
+        "clipboard:read" => Ok(Permission::ClipboardRead),
+        "clipboard:write" => Ok(Permission::ClipboardWrite),
+        "files:read" => Ok(Permission::FilesRead),
         other => {
             if let Some(host) = other.strip_prefix("network:") {
                 if !valid_hostname(host) {
@@ -193,7 +320,7 @@ fn parse_permission(raw: &str) -> Result<Permission, String> {
                 Ok(Permission::Links(host.to_string()))
             } else {
                 Err(format!(
-                    "Unknown permission “{other}”. Allowed permissions: search:provide, commands, network:<host>, links:<host>."
+                    "Unknown permission “{other}”. Allowed: search:provide, commands, network:<host>, links:<host>, clipboard:read, clipboard:write, files:read."
                 ))
             }
         }
@@ -202,11 +329,8 @@ fn parse_permission(raw: &str) -> Result<Permission, String> {
 
 fn https_host(url: &str) -> Option<String> {
     let rest = url.strip_prefix("https://")?;
-    let authority = rest
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or("");
-    if authority.is_empty() || authority.contains('@') || authority.contains(':') {
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') || authority.contains([':', '[', ']']) {
         return None;
     }
     let host = authority.to_lowercase();
@@ -228,6 +352,18 @@ fn valid_relative_id(id: &str, max_len: usize) -> bool {
         && id
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+fn valid_config_key(key: &str) -> bool {
+    let mut chars = key.chars();
+    match chars.next() {
+        Some(first) if first.is_ascii_lowercase() => {}
+        _ => return false,
+    }
+    key.len() <= 48
+        && key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 fn valid_version(version: &str) -> bool {
@@ -266,15 +402,54 @@ fn valid_json_path(path: &str) -> bool {
 }
 
 fn normalize_trigger(text: &str) -> String {
-    text.trim().to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ")
+    text.trim()
+        .to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn valid_trigger(trigger: &str) -> bool {
     !trigger.is_empty()
-        && trigger.len() <= 32
+        && trigger.chars().count() <= 40
         && trigger
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == ' ' || c == '-' || c == '_')
+            .all(|c| c.is_alphanumeric() || c == ' ' || c == '-' || c == '_')
+}
+
+fn valid_icon_name(name: &str) -> bool {
+    if name.is_empty() || name.len() > 64 || name.contains(['/', '\\']) || name.starts_with('.') {
+        return false;
+    }
+    let Some((stem, ext)) = name.rsplit_once('.') else {
+        return false;
+    };
+    !stem.is_empty()
+        && stem
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        && matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "png" | "svg" | "jpg" | "jpeg" | "webp" | "ico"
+        )
+}
+
+fn valid_language_code(code: &str) -> bool {
+    let mut parts = code.split('-');
+    let Some(base) = parts.next() else {
+        return false;
+    };
+    if base.len() != 2 || !base.chars().all(|c| c.is_ascii_lowercase()) {
+        return false;
+    }
+    match parts.next() {
+        None => parts.next().is_none(),
+        Some(region) => {
+            (2..=3).contains(&region.len())
+                && region.chars().all(|c| c.is_ascii_alphanumeric())
+                && parts.next().is_none()
+        }
+    }
 }
 
 fn validate_template(url: &str) -> Result<(), String> {
@@ -288,14 +463,7 @@ fn validate_template(url: &str) -> Result<(), String> {
     if remainder.contains('{') || remainder.contains('}') {
         return Err("Provider URL may only use the {query} placeholder.".into());
     }
-    if https_host(url).is_none() && https_host(&remainder).is_none() {
-        return Err("Provider URL must be a valid https:// address.".into());
-    }
-    // Check host on the template prefix before any query string.
-    let host = https_host(&format!("{}{}", url.split('?').next().unwrap_or(url), ""))
-        .or_else(|| https_host(url))
-        .ok_or_else(|| "Provider URL must be a valid https:// address.".to_string())?;
-    if host.is_empty() {
+    if https_host(&remainder).is_none() {
         return Err("Provider URL must be a valid https:// address.".into());
     }
     Ok(())
@@ -305,16 +473,227 @@ fn validate_template(url: &str) -> Result<(), String> {
 
 /// Parse and validate a manifest. `app_version` is the running Lumen version.
 pub fn parse_and_validate(json: &str, app_version: &str) -> Result<ExtensionManifest, String> {
+    if json.len() > MAX_MANIFEST_BYTES {
+        return Err("The manifest is too large (max 256 KB).".into());
+    }
     let manifest: ExtensionManifest = serde_json::from_str(json)
         .map_err(|error| format!("The manifest is not valid JSON in the expected format: {error}"))?;
     validate_manifest(&manifest, app_version)?;
     Ok(manifest)
 }
 
-pub fn validate_manifest(manifest: &ExtensionManifest, app_version: &str) -> Result<(), String> {
-    if manifest.manifest_version != MANIFEST_VERSION {
+fn validate_action(
+    action: &CommandAction,
+    label: &str,
+    link_hosts: &HashSet<&str>,
+    permissions: &HashSet<Permission>,
+) -> Result<(), String> {
+    match action.action_type.as_str() {
+        "openUrl" => {
+            if action.handler.is_some() {
+                return Err(format!("{label}: openUrl actions cannot declare a handler."));
+            }
+            let host = https_host(&action.url)
+                .ok_or_else(|| format!("{label}: openUrl must be an https:// link."))?;
+            if !link_hosts.contains(host.as_str()) {
+                return Err(format!(
+                    "{label} opens {host} but the manifest lacks the permission “links:{host}”."
+                ));
+            }
+        }
+        "handler" => {
+            let handler = action
+                .handler
+                .as_deref()
+                .ok_or_else(|| format!("{label}: handler actions need a handler name."))?;
+            if !builtin::ALLOWED_HANDLERS.contains(&handler) {
+                return Err(format!(
+                    "{label}: unsupported handler “{handler}”. Allowed: {}.",
+                    builtin::ALLOWED_HANDLERS.join(", ")
+                ));
+            }
+            if !permissions.contains(&Permission::ClipboardWrite) {
+                return Err(format!(
+                    "{label}: handler “{handler}” copies its result and needs the “clipboard:write” permission."
+                ));
+            }
+            if handler == "translate"
+                && !permissions
+                    .iter()
+                    .any(|permission| matches!(permission, Permission::Network(_)))
+            {
+                return Err(format!(
+                    "{label}: the translate handler needs a “network:<host>” permission."
+                ));
+            }
+        }
+        other => {
+            return Err(format!(
+                "{label}: unsupported action type “{other}”. Allowed: openUrl, handler."
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_configuration(config: &ConfigSchema) -> Result<(), String> {
+    if config.fields.is_empty() || config.fields.len() > MAX_CONFIG_FIELDS {
         return Err(format!(
-            "Unsupported manifestVersion {}. This version of Lumen supports manifestVersion {MANIFEST_VERSION}.",
+            "configuration.fields must contain between 1 and {MAX_CONFIG_FIELDS} fields."
+        ));
+    }
+    let mut keys: HashSet<&str> = HashSet::new();
+    for field in &config.fields {
+        if !valid_config_key(&field.key) {
+            return Err(format!(
+                "Configuration key “{}” must start with a lowercase letter and use only letters, digits, “-” or “_”.",
+                field.key
+            ));
+        }
+        if !keys.insert(field.key.as_str()) {
+            return Err(format!("Duplicate configuration field “{}”.", field.key));
+        }
+        if field.label.en.trim().is_empty() || field.label.en.chars().count() > 80 {
+            return Err(format!(
+                "Configuration field “{}” needs an English label (max 80 characters).",
+                field.key
+            ));
+        }
+        if field.description.en.chars().count() > 300 {
+            return Err(format!(
+                "Configuration field “{}” description is too long (max 300 characters).",
+                field.key
+            ));
+        }
+        match field.field_type.as_str() {
+            "string" | "secret" => {
+                if !field.options.is_empty() && field.field_type == "string" {
+                    return Err(format!(
+                        "Configuration field “{}”: only select fields may declare options.",
+                        field.key
+                    ));
+                }
+                if field.field_type == "secret" {
+                    if field.default.is_some() {
+                        return Err(format!(
+                            "Configuration field “{}”: secret fields cannot have a default value.",
+                            field.key
+                        ));
+                    }
+                } else if let Some(default) = &field.default {
+                    match default.as_str() {
+                        Some(text) if text.chars().count() <= 500 => {}
+                        _ => {
+                            return Err(format!(
+                                "Configuration field “{}”: default must be a string (max 500 characters).",
+                                field.key
+                            ))
+                        }
+                    }
+                }
+            }
+            "boolean" => {
+                if let Some(default) = &field.default {
+                    if !default.is_boolean() {
+                        return Err(format!(
+                            "Configuration field “{}”: default must be true or false.",
+                            field.key
+                        ));
+                    }
+                }
+            }
+            "select" => {
+                if field.options.is_empty() || field.options.len() > 20 {
+                    return Err(format!(
+                        "Configuration field “{}”: select fields need 1–20 options.",
+                        field.key
+                    ));
+                }
+                let mut values: HashSet<&str> = HashSet::new();
+                for option in &field.options {
+                    if option.value.is_empty() || option.value.chars().count() > 80 {
+                        return Err(format!(
+                            "Configuration field “{}”: option values must be 1–80 characters.",
+                            field.key
+                        ));
+                    }
+                    if !values.insert(option.value.as_str()) {
+                        return Err(format!(
+                            "Configuration field “{}”: duplicate option “{}”.",
+                            field.key, option.value
+                        ));
+                    }
+                    if option.label.en.trim().is_empty()
+                        || option.label.en.chars().count() > 80
+                    {
+                        return Err(format!(
+                            "Configuration field “{}”: every option needs an English label.",
+                            field.key
+                        ));
+                    }
+                }
+                if let Some(default) = &field.default {
+                    let value = default.as_str().ok_or_else(|| {
+                        format!(
+                            "Configuration field “{}”: select default must be a string.",
+                            field.key
+                        )
+                    })?;
+                    if !values.contains(value) {
+                        return Err(format!(
+                            "Configuration field “{}”: default “{value}” is not one of the options.",
+                            field.key
+                        ));
+                    }
+                }
+            }
+            other => {
+                return Err(format!(
+                    "Configuration field “{}”: unsupported type “{other}”. Allowed: string, boolean, select, secret.",
+                    field.key
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_localization(meta: &LocalizationMeta) -> Result<(), String> {
+    if meta.languages.len() > 12 {
+        return Err("localization.languages can list at most 12 languages.".into());
+    }
+    let mut seen: HashSet<&str> = HashSet::new();
+    for language in &meta.languages {
+        if !valid_language_code(language) {
+            return Err(format!(
+                "localization.languages entry “{language}” must look like en, it, de or pt-BR."
+            ));
+        }
+        if !seen.insert(language.as_str()) {
+            return Err(format!(
+                "localization.languages lists “{language}” more than once."
+            ));
+        }
+    }
+    if let Some(default) = &meta.default_language {
+        if !valid_language_code(default) {
+            return Err(
+                "localization.defaultLanguage must look like en, it or de.".into(),
+            );
+        }
+        if !meta.languages.is_empty() && !seen.contains(default.as_str()) {
+            return Err(
+                "localization.defaultLanguage must be listed in localization.languages.".into(),
+            );
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_manifest(manifest: &ExtensionManifest, app_version: &str) -> Result<(), String> {
+    if manifest.manifest_version != 1 && manifest.manifest_version != MANIFEST_VERSION {
+        return Err(format!(
+            "Unsupported manifestVersion {}. This version of Lumen supports manifestVersion 1 and {MANIFEST_VERSION}.",
             manifest.manifest_version
         ));
     }
@@ -333,6 +712,9 @@ pub fn validate_manifest(manifest: &ExtensionManifest, app_version: &str) -> Res
     if manifest.description.chars().count() > 400 {
         return Err("The extension description is too long (max 400 characters).".into());
     }
+    if manifest.author.chars().count() > 80 {
+        return Err("The extension author is too long (max 80 characters).".into());
+    }
     if manifest.lumen.api_version != API_VERSION {
         return Err(format!(
             "This extension needs extension API version {} but Lumen supports version {API_VERSION}.",
@@ -348,11 +730,24 @@ pub fn validate_manifest(manifest: &ExtensionManifest, app_version: &str) -> Res
             manifest.lumen.min_version
         ));
     }
+    if let Some(icon) = &manifest.icon {
+        if !valid_icon_name(icon) {
+            return Err(
+                "icon must be a plain file name such as icon.svg or icon.png in the extension folder."
+                    .into(),
+            );
+        }
+    }
+    if let Some(meta) = &manifest.localization {
+        validate_localization(meta)?;
+    }
+    if let Some(config) = &manifest.configuration {
+        validate_configuration(config)?;
+    }
 
     let mut permissions: HashSet<Permission> = HashSet::new();
     for raw in &manifest.permissions {
-        let permission = parse_permission(raw)
-            .map_err(|error| format!("{error}"))?;
+        let permission = parse_permission(raw)?;
         if !permissions.insert(permission) {
             return Err(format!("Permission “{raw}” is listed more than once."));
         }
@@ -382,10 +777,15 @@ pub fn validate_manifest(manifest: &ExtensionManifest, app_version: &str) -> Res
             "An extension can declare at most {MAX_COMMANDS} commands."
         ));
     }
-    if !manifest.search_providers.is_empty() && !permissions.contains(&Permission::SearchProvide) {
-        return Err(
-            "Search providers need the “search:provide” permission.".into(),
-        );
+    if manifest.actions.len() > MAX_ACTIONS {
+        return Err(format!(
+            "An extension can declare at most {MAX_ACTIONS} actions."
+        ));
+    }
+    if !manifest.search_providers.is_empty()
+        && !permissions.contains(&Permission::SearchProvide)
+    {
+        return Err("Search providers need the “search:provide” permission.".into());
     }
     if !manifest.commands.is_empty() && !permissions.contains(&Permission::Commands) {
         return Err("Commands need the “commands” permission.".into());
@@ -393,6 +793,25 @@ pub fn validate_manifest(manifest: &ExtensionManifest, app_version: &str) -> Res
 
     let mut ids: HashSet<&str> = HashSet::new();
     let mut triggers: HashSet<String> = HashSet::new();
+
+    let mut action_ids: HashSet<&str> = HashSet::new();
+    for action in &manifest.actions {
+        if !valid_relative_id(&action.id, 40) {
+            return Err(format!(
+                "Action id “{}” must use lowercase letters, digits or hyphens.",
+                action.id
+            ));
+        }
+        if !action_ids.insert(action.id.as_str()) {
+            return Err(format!("Duplicate action id “{}”.", action.id));
+        }
+        validate_action(
+            &action.action,
+            &format!("Action “{}”", action.id),
+            &link_hosts,
+            &permissions,
+        )?;
+    }
 
     for provider in &manifest.search_providers {
         if !valid_relative_id(&provider.id, 40) {
@@ -453,11 +872,7 @@ pub fn validate_manifest(manifest: &ExtensionManifest, app_version: &str) -> Res
                     provider.id
                 ));
             }
-            if value.len() > 512
-                || value
-                    .chars()
-                    .any(|c| c.is_control())
-            {
+            if value.len() > 512 || value.chars().any(|c| c.is_control()) {
                 return Err(format!(
                     "Provider “{}”: the value of header “{header}” is not valid.",
                     provider.id
@@ -519,21 +934,34 @@ pub fn validate_manifest(manifest: &ExtensionManifest, app_version: &str) -> Res
                 command.id
             ));
         }
-        if command.action.action_type != "openUrl" {
+        if command.action.is_some() == command.action_id.is_some() {
             return Err(format!(
-                "Command “{}” uses unsupported action type “{}”. Only openUrl is available.",
-                command.id, command.action.action_type
+                "Command “{}” must declare exactly one of action or actionId.",
+                command.id
             ));
         }
-        let host = https_host(&command.action.url).ok_or_else(|| {
-            format!(
-                "Command “{}”: openUrl must be an https:// link.",
-                command.id
-            )
-        })?;
-        if !link_hosts.contains(host.as_str()) {
+        if let Some(action_id) = &command.action_id {
+            if !action_ids.contains(action_id.as_str()) {
+                return Err(format!(
+                    "Command “{}” references unknown actionId “{action_id}”.",
+                    command.id
+                ));
+            }
+        }
+        if let Some(action) = command.action.as_ref() {
+            validate_action(
+                action,
+                &format!("Command “{}”", command.id),
+                &link_hosts,
+                &permissions,
+            )?;
+        }
+        let effective = manifest.effective_action(command);
+        if command.accepts_query
+            && effective.map(|action| action.action_type.as_str()) != Some("handler")
+        {
             return Err(format!(
-                "Command “{}” opens {host} but the manifest lacks the permission “links:{host}”.",
+                "Command “{}”: acceptsQuery is only valid for handler actions.",
                 command.id
             ));
         }
@@ -545,11 +973,11 @@ pub fn validate_manifest(manifest: &ExtensionManifest, app_version: &str) -> Res
 
 #[derive(Debug, Clone)]
 struct RegistryEntry {
-    /// Folder name, also used as the display id for invalid manifests.
     folder_id: String,
     manifest: Option<ExtensionManifest>,
     error: Option<String>,
     bundled: bool,
+    pending_permissions: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -568,6 +996,16 @@ pub struct ExtensionCommandInfo {
     pub trigger: String,
     pub title: LocalizedText,
     pub description: LocalizedText,
+    pub accepts_query: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionActionInfo {
+    pub id: String,
+    pub action_type: String,
+    pub url: Option<String>,
+    pub handler: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -578,18 +1016,36 @@ pub struct ExtensionInfo {
     pub version: String,
     pub description: String,
     pub author: String,
+    pub manifest_version: u32,
+    pub icon: Option<String>,
     pub enabled: bool,
     pub valid: bool,
+    pub status: String,
     pub error: Option<String>,
+    pub pending_permissions: Vec<String>,
     pub permissions: Vec<String>,
     pub providers: Vec<ProviderInfo>,
     pub commands: Vec<ExtensionCommandInfo>,
+    pub actions: Vec<ExtensionActionInfo>,
+    pub has_configuration: bool,
     pub bundled: bool,
 }
 
 pub struct ExtensionsState {
     root: PathBuf,
     entries: Mutex<Vec<RegistryEntry>>,
+}
+
+fn approved_key(id: &str) -> String {
+    format!("{KEY_APPROVED_PREFIX}{id}")
+}
+
+fn config_key(id: &str) -> String {
+    format!("{KEY_CONFIG_PREFIX}{id}")
+}
+
+fn secret_key(id: &str, field: &str) -> String {
+    format!("{KEY_SECRET_PREFIX}{id}.{field}")
 }
 
 fn disabled_ids(db: &Database) -> Vec<String> {
@@ -605,18 +1061,23 @@ fn save_disabled(db: &Database, ids: &[String]) -> Result<(), String> {
     settings::set(&conn, KEY_DISABLED, &json)
 }
 
-fn ensure_bundled_example(root: &Path) {
-    let dir = root.join(EXAMPLE_ID);
-    if fs::create_dir_all(&dir).is_err() {
+fn seed_bundled(root: &Path) {
+    let marker = root.join(SEED_MARKER);
+    if marker.exists() {
         return;
     }
-    let manifest = dir.join("manifest.json");
-    if !manifest.exists() {
-        let _ = fs::write(&manifest, EXAMPLE_MANIFEST);
+    for bundled in BUNDLED {
+        let dir = root.join(bundled.id);
+        if fs::create_dir_all(&dir).is_err() {
+            continue;
+        }
+        let _ = fs::write(dir.join("manifest.json"), bundled.manifest);
+        let _ = fs::write(dir.join("icon.svg"), bundled.icon);
     }
+    let _ = fs::write(&marker, env!("CARGO_PKG_VERSION"));
 }
 
-fn scan_root(root: &Path) -> Vec<RegistryEntry> {
+fn scan_root(root: &Path, db: &Database) -> Vec<RegistryEntry> {
     let mut entries = Vec::new();
     let Ok(read_dir) = fs::read_dir(root) else {
         return entries;
@@ -628,17 +1089,21 @@ fn scan_root(root: &Path) -> Vec<RegistryEntry> {
             continue;
         }
         let folder_id = item.file_name().to_string_lossy().to_string();
+        if folder_id.starts_with('.') {
+            continue;
+        }
         let manifest_path = path.join("manifest.json");
         if !manifest_path.is_file() {
             continue;
         }
-        let bundled = folder_id == EXAMPLE_ID;
+        let bundled = BUNDLED.iter().any(|entry| entry.id == folder_id);
         let entry = match fs::read_to_string(&manifest_path) {
             Err(error) => RegistryEntry {
                 folder_id,
                 manifest: None,
                 error: Some(format!("The manifest could not be read: {error}")),
                 bundled,
+                pending_permissions: Vec::new(),
             },
             Ok(text) => match parse_and_validate(&text, app_version) {
                 Ok(manifest) if manifest.id != folder_id => RegistryEntry {
@@ -649,18 +1114,65 @@ fn scan_root(root: &Path) -> Vec<RegistryEntry> {
                         manifest.id
                     )),
                     bundled,
+                    pending_permissions: Vec::new(),
                 },
-                Ok(manifest) => RegistryEntry {
-                    folder_id,
-                    manifest: Some(manifest),
-                    error: None,
-                    bundled,
-                },
+                Ok(manifest) => {
+                    let key = approved_key(&manifest.id);
+                    let previous = {
+                        let conn = db.reader();
+                        settings::get(&conn, &key)
+                            .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+                    };
+                    match previous {
+                        None => {
+                            if let Ok(json) = serde_json::to_string(&manifest.permissions) {
+                                let conn = db.writer();
+                                let _ = settings::set(&conn, &key, &json);
+                            }
+                            RegistryEntry {
+                                folder_id,
+                                manifest: Some(manifest),
+                                error: None,
+                                bundled,
+                                pending_permissions: Vec::new(),
+                            }
+                        }
+                        Some(approved) => {
+                            let extras: Vec<String> = manifest
+                                .permissions
+                                .iter()
+                                .filter(|permission| !approved.contains(permission))
+                                .cloned()
+                                .collect();
+                            if extras.is_empty() {
+                                RegistryEntry {
+                                    folder_id,
+                                    manifest: Some(manifest),
+                                    error: None,
+                                    bundled,
+                                    pending_permissions: Vec::new(),
+                                }
+                            } else {
+                                RegistryEntry {
+                                    error: Some(format!(
+                                        "This update requests new permissions: {}.",
+                                        extras.join(", ")
+                                    )),
+                                    folder_id,
+                                    manifest: Some(manifest),
+                                    bundled,
+                                    pending_permissions: extras,
+                                }
+                            }
+                        }
+                    }
+                }
                 Err(error) => RegistryEntry {
                     folder_id,
                     manifest: None,
                     error: Some(error),
                     bundled,
+                    pending_permissions: Vec::new(),
                 },
             },
         };
@@ -670,13 +1182,35 @@ fn scan_root(root: &Path) -> Vec<RegistryEntry> {
     entries
 }
 
+fn icon_data_url(root: &Path, folder_id: &str, icon: Option<&str>) -> Option<String> {
+    let name = icon?;
+    if !valid_icon_name(name) {
+        return None;
+    }
+    let path = root.join(folder_id).join(name);
+    let meta = fs::metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() as usize > MAX_ICON_BYTES {
+        return None;
+    }
+    let bytes = fs::read(&path).ok()?;
+    let mime = match name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase()) {
+        Some(ext) if ext == "svg" => "image/svg+xml",
+        Some(ext) if ext == "png" => "image/png",
+        Some(ext) if ext == "jpg" || ext == "jpeg" => "image/jpeg",
+        Some(ext) if ext == "webp" => "image/webp",
+        Some(ext) if ext == "ico" => "image/x-icon",
+        _ => return None,
+    };
+    Some(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
+}
+
 impl ExtensionsState {
-    /// Prepare the extensions folder, install the bundled example on first
-    /// run (never overwriting a user's copy) and load the registry.
+    /// Prepare the extensions folder, seed bundled extensions once and load
+    /// the registry. Invalid manifests are isolated as entries with an error.
     pub fn init(data_dir: &Path, db: &Database) -> std::sync::Arc<Self> {
         let root = data_dir.join("extensions");
         let _ = fs::create_dir_all(&root);
-        ensure_bundled_example(&root);
+        seed_bundled(&root);
         let state = std::sync::Arc::new(Self {
             root,
             entries: Mutex::new(Vec::new()),
@@ -690,7 +1224,7 @@ impl ExtensionsState {
     }
 
     pub fn reload(&self, db: &Database) -> Vec<ExtensionInfo> {
-        let entries = scan_root(&self.root);
+        let entries = scan_root(&self.root, db);
         {
             let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
             *guard = entries;
@@ -698,21 +1232,31 @@ impl ExtensionsState {
         self.list(db)
     }
 
-    pub fn list(&self, db: &Database) -> Vec<ExtensionInfo> {
-        let disabled: HashSet<String> = disabled_ids(db).into_iter().collect();
-        let guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        guard
-            .iter()
-            .map(|entry| match &entry.manifest {
-                Some(manifest) => ExtensionInfo {
+    fn entry_to_info(&self, entry: &RegistryEntry, disabled: &HashSet<String>) -> ExtensionInfo {
+        match &entry.manifest {
+            Some(manifest) => {
+                let pending = !entry.pending_permissions.is_empty();
+                let is_disabled = disabled.contains(&manifest.id);
+                let status = if pending {
+                    "permissions"
+                } else if is_disabled {
+                    "disabled"
+                } else {
+                    "enabled"
+                };
+                ExtensionInfo {
                     id: manifest.id.clone(),
                     name: manifest.name.clone(),
                     version: manifest.version.clone(),
                     description: manifest.description.clone(),
                     author: manifest.author.clone(),
-                    enabled: !disabled.contains(&manifest.id),
+                    manifest_version: manifest.manifest_version,
+                    icon: icon_data_url(&self.root, &entry.folder_id, manifest.icon.as_deref()),
+                    enabled: !pending && !is_disabled,
                     valid: true,
-                    error: None,
+                    status: status.into(),
+                    error: entry.error.clone(),
+                    pending_permissions: entry.pending_permissions.clone(),
                     permissions: manifest.permissions.clone(),
                     providers: manifest
                         .search_providers
@@ -732,26 +1276,61 @@ impl ExtensionsState {
                             trigger: c.trigger.clone(),
                             title: c.title.clone(),
                             description: c.description.clone(),
+                            accepts_query: c.accepts_query,
                         })
                         .collect(),
+                    actions: manifest
+                        .actions
+                        .iter()
+                        .map(|a| ExtensionActionInfo {
+                            id: a.id.clone(),
+                            action_type: a.action.action_type.clone(),
+                            url: if a.action.url.is_empty() {
+                                None
+                            } else {
+                                Some(a.action.url.clone())
+                            },
+                            handler: a.action.handler.clone(),
+                        })
+                        .collect(),
+                    has_configuration: manifest.configuration.is_some(),
                     bundled: entry.bundled,
-                },
-                None => ExtensionInfo {
-                    id: entry.folder_id.clone(),
-                    name: entry.folder_id.clone(),
-                    version: String::new(),
-                    description: String::new(),
-                    author: String::new(),
-                    enabled: false,
-                    valid: false,
-                    error: entry.error.clone(),
-                    permissions: Vec::new(),
-                    providers: Vec::new(),
-                    commands: Vec::new(),
-                    bundled: entry.bundled,
-                },
-            })
+                }
+            }
+            None => ExtensionInfo {
+                id: entry.folder_id.clone(),
+                name: entry.folder_id.clone(),
+                version: String::new(),
+                description: String::new(),
+                author: String::new(),
+                manifest_version: 0,
+                icon: None,
+                enabled: false,
+                valid: false,
+                status: "invalid".into(),
+                error: entry.error.clone(),
+                pending_permissions: Vec::new(),
+                permissions: Vec::new(),
+                providers: Vec::new(),
+                commands: Vec::new(),
+                actions: Vec::new(),
+                has_configuration: false,
+                bundled: entry.bundled,
+            },
+        }
+    }
+
+    pub fn list(&self, db: &Database) -> Vec<ExtensionInfo> {
+        let disabled: HashSet<String> = disabled_ids(db).into_iter().collect();
+        let guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .iter()
+            .map(|entry| self.entry_to_info(entry, &disabled))
             .collect()
+    }
+
+    pub fn info(&self, db: &Database, id: &str) -> Option<ExtensionInfo> {
+        self.list(db).into_iter().find(|entry| entry.id == id)
     }
 
     pub fn set_enabled(
@@ -762,11 +1341,18 @@ impl ExtensionsState {
     ) -> Result<Vec<ExtensionInfo>, String> {
         {
             let guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-            let known = guard
-                .iter()
-                .any(|entry| entry.manifest.as_ref().map(|m| m.id.as_str()) == Some(id));
-            if !known {
+            let entry = guard.iter().find(|entry| {
+                entry.manifest.as_ref().map(|m| m.id.as_str()) == Some(id)
+                    || entry.folder_id == id
+            });
+            let Some(entry) = entry else {
                 return Err("This extension is not installed.".into());
+            };
+            if entry.manifest.is_none() {
+                return Err("This extension has an invalid manifest.".into());
+            }
+            if !entry.pending_permissions.is_empty() {
+                return Err("Approve the new permissions before enabling this extension.".into());
             }
         }
         let mut disabled = disabled_ids(db);
@@ -778,13 +1364,16 @@ impl ExtensionsState {
         Ok(self.list(db))
     }
 
-    /// Snapshot of enabled, valid manifests.
+    /// Snapshot of enabled, valid manifests without pending permission review.
     fn enabled_manifests(&self, db: &Database) -> Vec<ExtensionManifest> {
         let disabled: HashSet<String> = disabled_ids(db).into_iter().collect();
         let guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         guard
             .iter()
             .filter_map(|entry| {
+                if !entry.pending_permissions.is_empty() || entry.error.is_some() {
+                    return None;
+                }
                 let manifest = entry.manifest.as_ref()?;
                 if disabled.contains(&manifest.id) {
                     None
@@ -793,6 +1382,271 @@ impl ExtensionsState {
                 }
             })
             .collect()
+    }
+
+    fn manifest_by_id(&self, db: &Database, id: &str) -> Option<ExtensionManifest> {
+        self.enabled_manifests(db)
+            .into_iter()
+            .find(|manifest| manifest.id == id)
+    }
+}
+
+// -------------------------------------------------------------- config ------
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigOptionView {
+    pub value: String,
+    pub label: LocalizedText,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigFieldView {
+    pub key: String,
+    #[serde(rename = "type")]
+    pub field_type: String,
+    pub label: LocalizedText,
+    pub description: LocalizedText,
+    pub required: bool,
+    pub options: Vec<ConfigOptionView>,
+    pub value: Option<Value>,
+    pub has_value: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionConfigView {
+    pub extension_id: String,
+    pub fields: Vec<ConfigFieldView>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigUpdate {
+    #[serde(default)]
+    pub values: serde_json::Map<String, Value>,
+    #[serde(default)]
+    pub secrets: HashMap<String, String>,
+    #[serde(default)]
+    pub clear_secrets: Vec<String>,
+}
+
+fn stored_config(db: &Database, id: &str) -> serde_json::Map<String, Value> {
+    let conn = db.reader();
+    settings::get(&conn, &config_key(id))
+        .and_then(|raw| serde_json::from_str::<serde_json::Map<String, Value>>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn build_config_view(db: &Database, manifest: &ExtensionManifest) -> ExtensionConfigView {
+    let stored = stored_config(db, &manifest.id);
+    let conn = db.reader();
+    let fields = manifest
+        .configuration
+        .as_ref()
+        .map(|config| {
+            config
+                .fields
+                .iter()
+                .map(|field| {
+                    if field.field_type == "secret" {
+                        ConfigFieldView {
+                            key: field.key.clone(),
+                            field_type: field.field_type.clone(),
+                            label: field.label.clone(),
+                            description: field.description.clone(),
+                            required: field.required,
+                            options: Vec::new(),
+                            value: None,
+                            has_value: settings::get(&conn, &secret_key(&manifest.id, &field.key))
+                                .is_some(),
+                        }
+                    } else {
+                        ConfigFieldView {
+                            key: field.key.clone(),
+                            field_type: field.field_type.clone(),
+                            label: field.label.clone(),
+                            description: field.description.clone(),
+                            required: field.required,
+                            options: field
+                                .options
+                                .iter()
+                                .map(|option| ConfigOptionView {
+                                    value: option.value.clone(),
+                                    label: option.label.clone(),
+                                })
+                                .collect(),
+                            value: stored
+                                .get(&field.key)
+                                .cloned()
+                                .or_else(|| field.default.clone()),
+                            has_value: false,
+                        }
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    ExtensionConfigView {
+        extension_id: manifest.id.clone(),
+        fields,
+    }
+}
+
+pub fn get_config(db: &Database, state: &ExtensionsState, id: &str) -> Result<ExtensionConfigView, String> {
+    let guard = state.entries.lock().unwrap_or_else(|e| e.into_inner());
+    let entry = guard
+        .iter()
+        .find(|entry| entry.manifest.as_ref().map(|m| m.id.as_str()) == Some(id))
+        .ok_or_else(|| "This extension is not installed.".to_string())?;
+    if !entry.pending_permissions.is_empty() {
+        return Err("Approve the new permissions before configuring this extension.".into());
+    }
+    let manifest = entry
+        .manifest
+        .clone()
+        .ok_or_else(|| "This extension has an invalid manifest.".to_string())?;
+    drop(guard);
+    Ok(build_config_view(db, &manifest))
+}
+
+pub fn update_config(
+    db: &Database,
+    state: &ExtensionsState,
+    id: &str,
+    update: ConfigUpdate,
+) -> Result<ExtensionConfigView, String> {
+    let manifest = {
+        let guard = state.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = guard
+            .iter()
+            .find(|entry| entry.manifest.as_ref().map(|m| m.id.as_str()) == Some(id))
+            .ok_or_else(|| "This extension is not installed.".to_string())?;
+        if !entry.pending_permissions.is_empty() {
+            return Err("Approve the new permissions before configuring this extension.".into());
+        }
+        entry
+            .manifest
+            .clone()
+            .ok_or_else(|| "This extension has an invalid manifest.".to_string())?
+    };
+    let Some(config) = &manifest.configuration else {
+        return Err("This extension has no settings.".into());
+    };
+    let mut known: HashMap<&str, &ConfigField> = HashMap::new();
+    for field in &config.fields {
+        known.insert(field.key.as_str(), field);
+    }
+    let mut stored = stored_config(db, id);
+    for (key, value) in &update.values {
+        let field = known
+            .get(key.as_str())
+            .ok_or_else(|| format!("Unknown setting “{key}”."))?;
+        match field.field_type.as_str() {
+            "string" => {
+                let Some(text) = value.as_str() else {
+                    return Err(format!("Setting “{key}” must be text."));
+                };
+                if text.chars().count() > 2000 {
+                    return Err(format!("Setting “{key}” is too long (max 2000 characters)."));
+                }
+                stored.insert(key.clone(), Value::String(text.to_string()));
+            }
+            "boolean" => {
+                if !value.is_boolean() {
+                    return Err(format!("Setting “{key}” must be true or false."));
+                }
+                stored.insert(key.clone(), value.clone());
+            }
+            "select" => {
+                let Some(text) = value.as_str() else {
+                    return Err(format!("Setting “{key}” must be one of the listed options."));
+                };
+                if !field.options.iter().any(|option| option.value == text) {
+                    return Err(format!("Setting “{key}” is not one of the listed options."));
+                }
+                stored.insert(key.clone(), Value::String(text.to_string()));
+            }
+            "secret" => {
+                return Err(format!(
+                    "Setting “{key}” is a secret and must be sent in the secrets map."
+                ));
+            }
+            _ => {}
+        }
+    }
+    for key in update.secrets.keys() {
+        let Some(field) = known.get(key.as_str()) else {
+            return Err(format!("Unknown secret setting “{key}”."));
+        };
+        if field.field_type != "secret" {
+            return Err(format!("Setting “{key}” is not a secret field."));
+        }
+    }
+    for key in &update.clear_secrets {
+        let Some(field) = known.get(key.as_str()) else {
+            return Err(format!("Unknown secret setting “{key}”."));
+        };
+        if field.field_type != "secret" {
+            return Err(format!("Setting “{key}” is not a secret field."));
+        }
+    }
+    {
+        let conn = db.writer();
+        let json = serde_json::to_string(&stored).map_err(|e| e.to_string())?;
+        settings::set(&conn, &config_key(id), &json)?;
+        for key in &update.clear_secrets {
+            settings::delete(&conn, &secret_key(id, key))?;
+        }
+        for (key, value) in &update.secrets {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if trimmed.chars().count() > 2000 {
+                return Err(format!("Secret “{key}” is too long (max 2000 characters)."));
+            }
+            let protected = crate::system::secret::protect(trimmed)?;
+            settings::set(&conn, &secret_key(id, key), &protected)?;
+        }
+    }
+    Ok(build_config_view(db, &manifest))
+}
+
+/// Read a configured value for an internal handler. Secrets are decrypted
+/// inside the backend and are never returned to the interface.
+pub(crate) fn config_string(
+    db: &Database,
+    state: &ExtensionsState,
+    id: &str,
+    key: &str,
+) -> Option<String> {
+    let manifest = {
+        let guard = state.entries.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .iter()
+            .find(|entry| entry.manifest.as_ref().map(|m| m.id.as_str()) == Some(id))
+            .and_then(|entry| entry.manifest.clone())?
+    };
+    let field = manifest
+        .configuration
+        .as_ref()?
+        .fields
+        .iter()
+        .find(|field| field.key == key)?;
+    if field.field_type == "secret" {
+        let conn = db.reader();
+        let protected = settings::get(&conn, &secret_key(id, key))?;
+        return crate::system::secret::unprotect(&protected).ok();
+    }
+    let stored = stored_config(db, id);
+    if let Some(Value::String(text)) = stored.get(key) {
+        return Some(text.clone());
+    }
+    match field.default.as_ref()? {
+        Value::String(text) => Some(text.clone()),
+        other => Some(other.to_string()),
     }
 }
 
@@ -828,7 +1682,11 @@ fn clean_text(value: &str, max_chars: usize) -> String {
     if collapsed.chars().count() <= max_chars {
         collapsed
     } else {
-        collapsed.chars().take(max_chars.saturating_sub(1)).collect::<String>() + "…"
+        collapsed
+            .chars()
+            .take(max_chars.saturating_sub(1))
+            .collect::<String>()
+            + "…"
     }
 }
 
@@ -851,6 +1709,30 @@ fn trigger_matches(query: &str, trigger: &str) -> Option<String> {
     query
         .strip_prefix(&prefix)
         .map(|rest| rest.trim().to_string())
+}
+
+/// Like `trigger_matches`, but keeps the original case and spacing of the
+/// text after the trigger (needed for Base64, JSON and translation input).
+fn trigger_remainder_original(query: &str, trigger: &str) -> Option<String> {
+    let wanted: Vec<String> = trigger
+        .split_whitespace()
+        .map(|word| word.to_lowercase())
+        .collect();
+    if wanted.is_empty() {
+        return None;
+    }
+    let mut rest = query.trim_start();
+    for word in &wanted {
+        let current = rest.trim_start();
+        let end = current
+            .find(char::is_whitespace)
+            .unwrap_or(current.len());
+        if current[..end].to_lowercase() != *word {
+            return None;
+        }
+        rest = &current[end..];
+    }
+    Some(rest.trim().to_string())
 }
 
 /// Run all enabled search providers whose trigger matches the query.
@@ -943,12 +1825,12 @@ pub fn search(db: &Database, state: &ExtensionsState, query: &str, _lang: &str) 
                 if !link_allowed(&manifest, &url, &link_host) {
                     continue;
                 }
-                // The declared network host must be the link host too unless
-                // the extension explicitly lists the link host as a permission.
-                if link_host != host && !manifest.permissions.contains(&format!("links:{link_host}")) {
+                if link_host != host && !manifest.permissions.contains(&format!("links:{link_host}"))
+                {
                     continue;
                 }
-                let Some(title) = json_path(item, &provider.title_path).and_then(scalar_string) else {
+                let Some(title) = json_path(item, &provider.title_path).and_then(scalar_string)
+                else {
                     continue;
                 };
                 let title = clean_text(&title, 100);
@@ -991,6 +1873,15 @@ pub fn search(db: &Database, state: &ExtensionsState, query: &str, _lang: &str) 
 
 // -------------------------------------------------------------- commands ----
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionCommandOutcome {
+    pub ok: bool,
+    pub message: String,
+    pub copy_value: Option<String>,
+    pub close: bool,
+}
+
 fn command_badge(lang: &str) -> String {
     match lang {
         "it" => "Comando estensione".into(),
@@ -999,7 +1890,8 @@ fn command_badge(lang: &str) -> String {
     }
 }
 
-/// Extension commands whose trigger phrase matches the query exactly.
+/// Extension commands whose trigger matches the query. Link commands match
+/// only the exact trigger; handler commands can accept trailing text.
 pub fn evaluate_commands(
     db: &Database,
     state: &ExtensionsState,
@@ -1013,7 +1905,10 @@ pub fn evaluate_commands(
     let mut out = Vec::new();
     for manifest in state.enabled_manifests(db) {
         for command in &manifest.commands {
-            if normalize_trigger(&command.trigger) != normalized {
+            let Some(rest) = trigger_matches(&normalized, &command.trigger) else {
+                continue;
+            };
+            if !command.accepts_query && !rest.is_empty() {
                 continue;
             }
             let title = command.title.resolve(lang).to_string();
@@ -1048,13 +1943,22 @@ pub fn evaluate_commands(
     out
 }
 
+fn localized_error(lang: &str, en: &str, it: &str, de: &str) -> String {
+    match lang {
+        "it" => it.to_string(),
+        "de" => de.to_string(),
+        _ => en.to_string(),
+    }
+}
+
 /// Run an extension command by its qualified id (`ext:<extension>:<command>`).
 pub fn execute_command(
     db: &Database,
     state: &ExtensionsState,
     qualified_id: &str,
     lang: &str,
-) -> Result<String, String> {
+    query: Option<&str>,
+) -> Result<ExtensionCommandOutcome, String> {
     let mut parts = qualified_id.splitn(3, ':');
     let prefix = parts.next().unwrap_or("");
     let extension_id = parts.next().unwrap_or("");
@@ -1067,31 +1971,67 @@ pub fn execute_command(
         .into_iter()
         .find(|manifest| manifest.id == extension_id)
         .ok_or_else(|| {
-            if lang == "it" {
-                "L'estensione non è installata o è disattivata.".to_string()
-            } else if lang == "de" {
-                "Die Erweiterung ist nicht installiert oder deaktiviert.".to_string()
-            } else {
-                "The extension is not installed or is disabled.".to_string()
-            }
+            localized_error(
+                lang,
+                "The extension is not installed or is disabled.",
+                "L'estensione non è installata o è disattivata.",
+                "Die Erweiterung ist nicht installiert oder deaktiviert.",
+            )
         })?;
     let command = manifest
         .commands
         .iter()
         .find(|command| command.id == command_id)
         .ok_or_else(|| "The extension command is not available.".to_string())?;
-    let url = command.action.url.as_str();
-    let host = https_host(url).ok_or_else(|| "The extension link is not valid.".to_string())?;
-    if command.action.action_type != "openUrl" || !link_allowed(&manifest, url, &host) {
-        return Err("The extension link is not allowed by its permissions.".to_string());
+    let action = manifest
+        .effective_action(command)
+        .cloned()
+        .ok_or_else(|| "The extension command action is not valid.".to_string())?;
+    match action.action_type.as_str() {
+        "openUrl" => {
+            let url = action.url.as_str();
+            let host = https_host(url)
+                .ok_or_else(|| "The extension link is not valid.".to_string())?;
+            if !link_allowed(&manifest, url, &host) {
+                return Err("The extension link is not allowed by its permissions.".into());
+            }
+            crate::system::shell_open(url)?;
+            let title = command.title.resolve(lang);
+            let message = match lang {
+                "it" => format!("Apertura di {title}…"),
+                "de" => format!("{title} wird geöffnet…"),
+                _ => format!("Opening {title}…"),
+            };
+            Ok(ExtensionCommandOutcome {
+                ok: true,
+                message,
+                copy_value: None,
+                close: true,
+            })
+        }
+        "handler" => {
+            let rest = if command.accepts_query {
+                query
+                    .and_then(|text| trigger_remainder_original(text, &command.trigger))
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let value = builtin::execute(db, state, &manifest, &action, &rest, lang)?;
+            Ok(ExtensionCommandOutcome {
+                ok: true,
+                message: localized_error(
+                    lang,
+                    "Result ready.",
+                    "Risultato pronto.",
+                    "Ergebnis bereit.",
+                ),
+                copy_value: Some(value),
+                close: true,
+            })
+        }
+        _ => Err("The extension command action is not supported.".into()),
     }
-    crate::system::shell_open(url)?;
-    let title = command.title.resolve(lang);
-    Ok(match lang {
-        "it" => format!("Apertura di {title}…"),
-        "de" => format!("{title} wird geöffnet…"),
-        _ => format!("Opening {title}…"),
-    })
 }
 
 #[cfg(test)]
@@ -1099,41 +2039,67 @@ mod tests {
     use super::*;
 
     fn bundled() -> ExtensionManifest {
-        parse_and_validate(EXAMPLE_MANIFEST, "0.1.0").expect("bundled manifest is valid")
+        parse_and_validate(BUNDLED[0].manifest, "0.1.0").expect("bundled manifest is valid")
     }
 
     #[test]
-    fn bundled_manifest_is_valid_and_versioned() {
-        let manifest = bundled();
-        assert_eq!(manifest.id, "github-explorer");
-        assert_eq!(manifest.manifest_version, MANIFEST_VERSION);
-        assert_eq!(manifest.lumen.api_version, API_VERSION);
-        assert!(!manifest.search_providers.is_empty());
-        assert!(!manifest.commands.is_empty());
-        assert!(manifest.permissions.iter().any(|p| p == "network:api.github.com"));
-        assert!(manifest.permissions.iter().any(|p| p == "links:github.com"));
-        let json = serde_json::to_string(&manifest).unwrap();
+    fn bundled_manifests_are_valid_and_versioned() {
+        for entry in BUNDLED {
+            let manifest = parse_and_validate(entry.manifest, "0.1.0")
+                .unwrap_or_else(|error| panic!("{}: {error}", entry.id));
+            assert_eq!(manifest.id, entry.id);
+            assert_eq!(manifest.manifest_version, MANIFEST_VERSION);
+            assert_eq!(manifest.lumen.api_version, API_VERSION);
+            assert!(manifest.icon.is_some());
+        }
+        let github = bundled();
+        assert_eq!(github.search_providers.len(), 3);
+        assert!(!github.commands.is_empty());
+        assert!(github.permissions.iter().any(|p| p == "network:api.github.com"));
+        assert!(github.permissions.iter().any(|p| p == "links:github.com"));
+        let json = serde_json::to_string(&github).unwrap();
         assert!(json.contains("search:provide"));
     }
 
     #[test]
-    fn rejects_unknown_permissions_and_missing_host_permissions() {
+    fn manifest_v1_remains_compatible() {
+        let v1 = r#"{
+          "manifestVersion": 1,
+          "id": "legacy-example",
+          "name": "Legacy Example",
+          "version": "1.0.0",
+          "description": "v1 manifest",
+          "author": "Tester",
+          "lumen": { "minVersion": "0.1.0", "apiVersion": 1 },
+          "permissions": ["commands", "links:example.com"],
+          "commands": [{
+            "id": "open",
+            "trigger": "legacy open",
+            "title": { "en": "Open legacy" },
+            "action": { "type": "openUrl", "url": "https://example.com/" }
+          }]
+        }"#;
+        let manifest = parse_and_validate(v1, "0.1.0").unwrap();
+        assert_eq!(manifest.manifest_version, 1);
+        assert_eq!(manifest.commands.len(), 1);
+    }
+
+    #[test]
+    fn accepts_new_permissions_and_rejects_unknown_ones() {
+        for raw in [
+            "clipboard:read",
+            "clipboard:write",
+            "files:read",
+            "network:api.example.com",
+            "links:example.com",
+        ] {
+            assert!(parse_permission(raw).is_ok(), "{raw}");
+        }
         let mut manifest = bundled();
         manifest.permissions.push("filesystem:all".into());
         assert!(validate_manifest(&manifest, "0.1.0").is_err());
-
-        let mut manifest = bundled();
-        manifest
-            .permissions
-            .retain(|permission| permission != "network:api.github.com");
-        let error = validate_manifest(&manifest, "0.1.0").unwrap_err();
-        assert!(error.contains("network:api.github.com"), "{error}");
-
-        let mut manifest = bundled();
-        manifest
-            .permissions
-            .retain(|permission| permission != "links:github.com");
-        assert!(validate_manifest(&manifest, "0.1.0").is_err());
+        assert!(parse_permission("files:*").is_err());
+        assert!(parse_permission("network:http://example.com").is_err());
     }
 
     #[test]
@@ -1156,11 +2122,18 @@ mod tests {
         assert!(validate_manifest(&manifest, "0.1.0").is_err());
 
         let mut manifest = bundled();
-        manifest.commands[0].action.url = "https://evil.example/".into();
+        manifest.commands[0].action_id = Some("missing".into());
+        manifest.commands[0].action = None;
         assert!(validate_manifest(&manifest, "0.1.0").is_err());
 
         let mut manifest = bundled();
-        manifest.commands[0].action.action_type = "shell".into();
+        manifest.actions[0].action.action_type = "shell".into();
+        assert!(validate_manifest(&manifest, "0.1.0").is_err());
+
+        let mut manifest = bundled();
+        manifest.icon = Some("../evil.svg".into());
+        assert!(validate_manifest(&manifest, "0.1.0").is_err());
+        manifest.icon = Some("icon.exe".into());
         assert!(validate_manifest(&manifest, "0.1.0").is_err());
 
         let mut manifest = bundled();
@@ -1180,10 +2153,71 @@ mod tests {
         assert!(validate_manifest(&manifest, "0.1.0").is_err());
 
         let mut manifest = bundled();
-        manifest.commands[0].trigger = "gh trending".into();
+        manifest.commands[0].trigger = "gh@trending".into();
+        assert!(validate_manifest(&manifest, "0.1.0").is_err());
+
+        let mut manifest = bundled();
         manifest.commands.push(manifest.commands[0].clone());
         manifest.commands[1].id = "trending-two".into();
         assert!(validate_manifest(&manifest, "0.1.0").is_err());
+    }
+
+    #[test]
+    fn validates_handlers_permissions_and_configuration() {
+        let tools = parse_and_validate(BUNDLED[1].manifest, "0.1.0").unwrap();
+        assert!(tools.commands.iter().any(|c| c.id == "uuid"));
+
+        let mut manifest = tools.clone();
+        manifest.permissions.retain(|p| p != "clipboard:write");
+        let error = validate_manifest(&manifest, "0.1.0").unwrap_err();
+        assert!(error.contains("clipboard:write"), "{error}");
+
+        let mut manifest = tools.clone();
+        manifest.commands[0].action = Some(CommandAction {
+            action_type: "handler".into(),
+            url: String::new(),
+            handler: Some("shell.exec".into()),
+        });
+        assert!(validate_manifest(&manifest, "0.1.0").is_err());
+
+        let translator = parse_and_validate(BUNDLED[2].manifest, "0.1.0").unwrap();
+        let config = translator.configuration.as_ref().unwrap();
+        assert!(config.fields.iter().any(|f| f.field_type == "secret"));
+
+        let mut bad = translator.clone();
+        bad.configuration.as_mut().unwrap().fields[2].default = Some(Value::String("x".into()));
+        assert!(validate_manifest(&bad, "0.1.0").is_err());
+
+        let mut bad = translator;
+        bad.permissions.retain(|p| p != "network:api.mymemory.translated.net");
+        assert!(validate_manifest(&bad, "0.1.0").is_err());
+
+        let mut bad = tools;
+        bad.configuration = Some(ConfigSchema {
+            fields: vec![
+                ConfigField {
+                    key: "a".into(),
+                    field_type: "select".into(),
+                    label: LocalizedText {
+                        en: "A".into(),
+                        it: None,
+                        de: None,
+                    },
+                    description: LocalizedText::default(),
+                    default: Some(Value::String("missing".into())),
+                    options: vec![ConfigOption {
+                        value: "x".into(),
+                        label: LocalizedText {
+                            en: "X".into(),
+                            it: None,
+                            de: None,
+                        },
+                    }],
+                    required: false,
+                },
+            ],
+        });
+        assert!(validate_manifest(&bad, "0.1.0").is_err());
     }
 
     #[test]
@@ -1193,18 +2227,42 @@ mod tests {
         });
         let items = json_path(&sample, "items").unwrap().as_array().unwrap();
         assert_eq!(
-            json_path(&items[0], "full_name").and_then(scalar_string).as_deref(),
+            json_path(&items[0], "full_name")
+                .and_then(scalar_string)
+                .as_deref(),
             Some("tauri-apps/tauri")
         );
-        assert_eq!(json_path(&sample, "items.0.stargazers_count").and_then(scalar_string).as_deref(), Some("12345"));
+        assert_eq!(
+            json_path(&sample, "items.0.stargazers_count")
+                .and_then(scalar_string)
+                .as_deref(),
+            Some("12345")
+        );
         assert!(json_path(&sample, "missing").is_none());
         assert!(json_path(&sample, "items.9.full_name").is_none());
 
         assert_eq!(trigger_matches("gh tauri", "gh").as_deref(), Some("tauri"));
-        assert_eq!(trigger_matches("GH   Tauri  App", "gh").as_deref(), Some("tauri app"));
+        assert_eq!(
+            trigger_matches("GH   Tauri  App", "gh").as_deref(),
+            Some("tauri app")
+        );
         assert_eq!(trigger_matches("gh", "gh").as_deref(), Some(""));
         assert!(trigger_matches("github tauri", "gh").is_none());
         assert!(trigger_matches("ghost tauri", "gh").is_none());
+        assert_eq!(
+            trigger_matches("übersetzen Hallo Welt", "übersetzen").as_deref(),
+            Some("hallo welt")
+        );
+        assert_eq!(
+            trigger_remainder_original("Base64 Decode aGVsbG8=", "base64 decode").as_deref(),
+            Some("aGVsbG8=")
+        );
+        assert_eq!(
+            trigger_remainder_original("translate  Hello   World", "translate").as_deref(),
+            Some("Hello   World")
+        );
+        assert_eq!(trigger_remainder_original("uuid", "uuid").as_deref(), Some(""));
+        assert!(trigger_remainder_original("uuidx foo", "uuid").is_none());
     }
 
     #[test]
@@ -1227,7 +2285,10 @@ mod tests {
 
     #[test]
     fn host_checks_reject_non_https_and_subdomain_tricks() {
-        assert_eq!(https_host("https://api.github.com/search?q=x").as_deref(), Some("api.github.com"));
+        assert_eq!(
+            https_host("https://api.github.com/search?q=x").as_deref(),
+            Some("api.github.com")
+        );
         assert!(https_host("http://api.github.com/search").is_none());
         assert!(https_host("https://api.github.com@evil.example/").is_none());
         assert!(https_host("https://evil.example/api.github.com").is_some());

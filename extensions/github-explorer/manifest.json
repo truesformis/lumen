@@ -1,13 +1,18 @@
 {
-  "manifestVersion": 1,
+  "manifestVersion": 2,
   "id": "github-explorer",
   "name": "GitHub Explorer",
-  "version": "1.0.0",
-  "description": "Search public GitHub repositories and open GitHub Trending from Lumen.",
+  "version": "1.1.0",
+  "description": "Search public GitHub repositories, users and issues, and open GitHub Trending from Lumen.",
   "author": "Lumen",
+  "icon": "icon.svg",
   "lumen": {
     "minVersion": "0.1.0",
     "apiVersion": 1
+  },
+  "localization": {
+    "defaultLanguage": "en",
+    "languages": ["en", "it", "de"]
   },
   "permissions": [
     "search:provide",
@@ -32,6 +37,45 @@
       "snippetPath": "description",
       "metaPath": "stargazers_count",
       "maxResults": 5
+    },
+    {
+      "id": "users",
+      "name": "GitHub users",
+      "description": "Search public GitHub users",
+      "trigger": "gh user",
+      "url": "https://api.github.com/search/users?q={query}&per_page=5",
+      "headers": {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "Lumen-Launcher"
+      },
+      "resultsPath": "items",
+      "titlePath": "login",
+      "urlPath": "html_url",
+      "snippetPath": "type",
+      "maxResults": 5
+    },
+    {
+      "id": "issues",
+      "name": "GitHub issues",
+      "description": "Search public GitHub issues and pull requests",
+      "trigger": "gh issue",
+      "url": "https://api.github.com/search/issues?q={query}&per_page=5",
+      "headers": {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "Lumen-Launcher"
+      },
+      "resultsPath": "items",
+      "titlePath": "title",
+      "urlPath": "html_url",
+      "snippetPath": "body",
+      "maxResults": 5
+    }
+  ],
+  "actions": [
+    {
+      "id": "open-trending",
+      "type": "openUrl",
+      "url": "https://github.com/trending"
     }
   ],
   "commands": [
@@ -48,10 +92,7 @@
         "it": "Apri i repository di tendenza di oggi su GitHub",
         "de": "Heutige Trend-Repositories auf GitHub öffnen"
       },
-      "action": {
-        "type": "openUrl",
-        "url": "https://github.com/trending"
-      }
+      "actionId": "open-trending"
     }
   ]
 }

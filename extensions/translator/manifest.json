@@ -1,0 +1,81 @@
+{
+  "manifestVersion": 2,
+  "id": "translator",
+  "name": "Translator",
+  "version": "1.0.0",
+  "description": "Translate text between English, Italian and German using the MyMemory public translation API (network required).",
+  "author": "Lumen",
+  "icon": "icon.svg",
+  "lumen": {
+    "minVersion": "0.1.0",
+    "apiVersion": 1
+  },
+  "localization": {
+    "defaultLanguage": "en",
+    "languages": ["en", "it", "de"]
+  },
+  "permissions": [
+    "commands",
+    "clipboard:write",
+    "network:api.mymemory.translated.net"
+  ],
+  "configuration": {
+    "fields": [
+      {
+        "key": "targetLanguage",
+        "type": "select",
+        "label": {"en": "Target language", "it": "Lingua di destinazione", "de": "Zielsprache"},
+        "description": {"en": "Auto uses the Lumen language when it differs from the detected source language.", "it": "Automatico usa la lingua di Lumen quando è diversa dalla lingua rilevata.", "de": "Automatisch nutzt die Lumen-Sprache, wenn sie von der erkannten Ausgangssprache abweicht."},
+        "default": "auto",
+        "options": [
+          {"value": "auto", "label": {"en": "Automatic", "it": "Automatico", "de": "Automatisch"}},
+          {"value": "en", "label": {"en": "English", "it": "Inglese", "de": "Englisch"}},
+          {"value": "it", "label": {"en": "Italian", "it": "Italiano", "de": "Italienisch"}},
+          {"value": "de", "label": {"en": "German", "it": "Tedesco", "de": "Deutsch"}}
+        ]
+      },
+      {
+        "key": "provider",
+        "type": "select",
+        "label": {"en": "Provider", "it": "Fornitore", "de": "Anbieter"},
+        "description": {"en": "MyMemory is free with anonymous daily limits. Replace it by editing the manifest and handler support in a future update.", "it": "MyMemory è gratuito con limiti giornalieri anonimi. Si può sostituire modificando manifest e supporto handler in un aggiornamento futuro.", "de": "MyMemory ist kostenlos mit täglichen Limits für anonyme Nutzung. Ein Austausch erfordert Manifest- und Handler-Unterstützung in einem späteren Update."},
+        "default": "mymemory",
+        "options": [
+          {"value": "mymemory", "label": {"en": "MyMemory (HTTPS, free)", "it": "MyMemory (HTTPS, gratuito)", "de": "MyMemory (HTTPS, kostenlos)"}}
+        ]
+      },
+      {
+        "key": "email",
+        "type": "secret",
+        "label": {"en": "MyMemory email (optional)", "it": "Email MyMemory (opzionale)", "de": "MyMemory-E-Mail (optional)"},
+        "description": {"en": "Optional contact email sent as the de= parameter. MyMemory raises the anonymous daily quota for identified requests. Stored with Windows DPAPI.", "it": "Email di contatto opzionale inviata come parametro de=. MyMemory aumenta la quota giornaliera anonima per le richieste identificate. Salvata con Windows DPAPI.", "de": "Optionale Kontakt-E-Mail als de=-Parameter. MyMemory erhöht das anonyme Tageslimit für identifizierte Anfragen. Gespeichert mit Windows DPAPI."}
+      }
+    ]
+  },
+  "commands": [
+    {
+      "id": "translate",
+      "trigger": "translate",
+      "acceptsQuery": true,
+      "title": {"en": "Translate text", "it": "Traduci testo", "de": "Text übersetzen"},
+      "description": {"en": "Translate the text after the trigger with MyMemory", "it": "Traduci il testo dopo il comando con MyMemory", "de": "Text nach dem Befehl mit MyMemory übersetzen"},
+      "action": {"type": "handler", "handler": "translate"}
+    },
+    {
+      "id": "traduci",
+      "trigger": "traduci",
+      "acceptsQuery": true,
+      "title": {"en": "Traduci testo", "it": "Traduci testo", "de": "Text übersetzen"},
+      "description": {"en": "Translate the text after the trigger with MyMemory", "it": "Traduci il testo dopo il comando con MyMemory", "de": "Text nach dem Befehl mit MyMemory übersetzen"},
+      "action": {"type": "handler", "handler": "translate"}
+    },
+    {
+      "id": "uebersetzen",
+      "trigger": "übersetzen",
+      "acceptsQuery": true,
+      "title": {"en": "Translate text", "it": "Traduci testo", "de": "Text übersetzen"},
+      "description": {"en": "Translate the text after the trigger with MyMemory", "it": "Traduci il testo dopo il comando con MyMemory", "de": "Text nach dem Befehl mit MyMemory übersetzen"},
+      "action": {"type": "handler", "handler": "translate"}
+    }
+  ]
+}

@@ -2922,3 +2922,83 @@ html.browser-preview .lumen-panel {
   background: linear-gradient(145deg, #5c6a82 0%, #343f55 100%);
   color: #ffffff;
 }
+
+/* Extension manager additions -------------------------------------- */
+.settings-tab {
+  padding: 0 7px;
+  font-size: 10.5px;
+}
+
+.extension-icon {
+  width: 34px;
+  height: 34px;
+  flex: none;
+  border-radius: 9px;
+  object-fit: cover;
+}
+
+.extension-icon--fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--control-bg);
+  color: var(--text-secondary);
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.extension-status {
+  margin-left: 4px;
+  font-size: 10.5px;
+  font-weight: 550;
+  color: var(--text-tertiary);
+}
+
+.extension-status--enabled {
+  color: var(--accent);
+}
+
+.extension-status--permissions,
+.extension-status--invalid {
+  color: #d97706;
+}
+
+.extension-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid rgba(217, 119, 6, 0.4);
+  border-radius: 11px;
+  background: var(--control-bg);
+}
+
+.extension-config {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin-top: 4px;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--dialog-bg);
+}
+
+.extension-config-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.extension-config-field .settings-select,
+.extension-config-field .settings-input {
+  width: 100%;
+}
+
+.extension-secret-state {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+  font-size: 11px;
+}

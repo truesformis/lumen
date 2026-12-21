@@ -472,6 +472,14 @@ export interface ExtensionCommandInfo {
   trigger: string;
   title: LocalizedText;
   description: LocalizedText;
+  acceptsQuery: boolean;
+}
+
+export interface ExtensionActionInfo {
+  id: string;
+  actionType: string;
+  url: string | null;
+  handler: string | null;
 }
 
 export interface ExtensionInfo {
@@ -480,13 +488,63 @@ export interface ExtensionInfo {
   version: string;
   description: string;
   author: string;
+  manifestVersion: number;
+  icon: string | null;
   enabled: boolean;
   valid: boolean;
+  status: "enabled" | "disabled" | "permissions" | "invalid";
   error: string | null;
+  pendingPermissions: string[];
   permissions: string[];
   providers: ExtensionProviderInfo[];
   commands: ExtensionCommandInfo[];
+  actions: ExtensionActionInfo[];
+  hasConfiguration: boolean;
   bundled: boolean;
+}
+
+export interface ExtensionConfigOption {
+  value: string;
+  label: LocalizedText;
+}
+
+export interface ExtensionConfigField {
+  key: string;
+  type: "string" | "boolean" | "select" | "secret";
+  label: LocalizedText;
+  description: LocalizedText;
+  required: boolean;
+  options: ExtensionConfigOption[];
+  value: string | boolean | null;
+  hasValue: boolean;
+}
+
+export interface ExtensionConfigView {
+  extensionId: string;
+  fields: ExtensionConfigField[];
+}
+
+export interface ExtensionConfigUpdate {
+  values: Record<string, string | boolean>;
+  secrets: Record<string, string>;
+  clearSecrets: string[];
+}
+
+export interface ExtensionInstallOutcome {
+  needsConfirmation: boolean;
+  reason: "replace" | "newPermissions" | "replaceAndNewPermissions" | null;
+  newPermissions: string[];
+  replacing: boolean;
+  installed: boolean;
+  extension: ExtensionInfo | null;
+  message: string | null;
+}
+
+export interface ExtensionCommandOutcome {
+  ok: boolean;
+  message: string;
+  copyValue: string | null;
+  close: boolean;
 }
 
 export interface UpdateInfo {
