@@ -32,6 +32,10 @@ pub struct SmartResult {
     pub provider: Option<String>,
     pub rate_date: Option<String>,
     pub last_success_at: Option<i64>,
+    /// Present for system commands (category "command"). The interface uses
+    /// it to confirm dangerous actions and to call `system_command_execute`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<crate::syscmd::CommandPayload>,
 }
 
 /// Evaluate a query as a calculator expression, currency conversion or unit

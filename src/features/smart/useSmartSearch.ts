@@ -22,6 +22,7 @@ export function useSmartSearch(
   query: string,
   active: boolean,
   refreshKey: number,
+  locale: string,
 ): SmartResultBackend[] {
   const [state, setState] = useState<SmartState>({ query: "", results: [] });
   const sequence = useRef(0);
@@ -38,7 +39,7 @@ export function useSmartSearch(
       if (id !== sequence.current) {
         return;
       }
-      smartQuery(normalized)
+      smartQuery(normalized, locale)
         .then((results) => {
           if (id === sequence.current) {
             setState({ query: normalized, results });
@@ -52,7 +53,7 @@ export function useSmartSearch(
         });
     }, DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
-  }, [normalized, active, refreshKey]);
+  }, [normalized, active, refreshKey, locale]);
 
   if (!normalized || !active) {
     return [];

@@ -17,6 +17,7 @@ export interface ResponseLabels {
   calculator: string;
   conversion: string;
   currency: string;
+  command: string;
 }
 
 const DEFAULT_LABELS: ResponseLabels = {
@@ -27,6 +28,7 @@ const DEFAULT_LABELS: ResponseLabels = {
   calculator: "Calculator",
   conversion: "Conversion",
   currency: "Currency",
+  command: "Commands",
 };
 
 export interface ResponseExtras {
@@ -38,7 +40,7 @@ export interface ResponseExtras {
 
 const EMPTY_RESPONSE: SearchResponse = { sections: [], flat: [] };
 
-const SMART_ORDER: SmartCategory[] = ["calculator", "conversion", "currency"];
+const SMART_ORDER: SmartCategory[] = ["command", "calculator", "conversion", "currency"];
 
 /** Convert a backend search row into the existing UI result model. */
 export function mapBackendItem(item: BackendSearchItem): SearchResult {
@@ -133,11 +135,13 @@ export function buildResponse(
       continue;
     }
     const title =
-      category === "calculator"
-        ? labels.calculator
-        : category === "conversion"
-          ? labels.conversion
-          : labels.currency;
+      category === "command"
+        ? labels.command
+        : category === "calculator"
+          ? labels.calculator
+          : category === "conversion"
+            ? labels.conversion
+            : labels.currency;
     const results: DisplayResult[] = items.map((item) => ({
       ...item,
       index: index++,

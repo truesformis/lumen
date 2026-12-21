@@ -21,6 +21,8 @@ pub const CORNER_RADIUS: f64 = 20.0;
 
 pub const EVENT_OPENED: &str = "lumen://opened";
 pub const EVENT_DISMISS_REQUEST: &str = "lumen://dismiss-request";
+/// Show Lumen with the Clipboard History panel open.
+pub const EVENT_OPEN_CLIPBOARD: &str = "lumen://open-clipboard";
 
 /// Focus is ignored for a short moment after showing, so window transitions
 /// and the initial activation cannot close Lumen by accident.
@@ -114,7 +116,11 @@ pub fn prepare(window: &WebviewWindow) -> Result<(), String> {
         // user ends it from Task Manager.
         tauri::WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
-            hide(&app_handle);
+            if crate::preferences::quit_on_close(&app_handle) {
+                crate::exit_app(&app_handle);
+            } else {
+                hide(&app_handle);
+            }
         }
         // Clicking anywhere outside Lumen (another window, the desktop, the
         // taskbar) moves focus away from our window and hides it immediately.
@@ -137,6 +143,7 @@ fn system_setup(hwnd: isize) {
         crate::system::hide_from_taskbar(hwnd);
         crate::system::prefer_round_corners(hwnd);
         crate::system::strip_native_caption(hwnd);
+        crate::system::apply_rounded_region(hwnd, CORNER_RADIUS);
     }
     #[cfg(not(target_os = "windows"))]
     let _ = hwnd;
@@ -193,6 +200,9 @@ pub fn place_and_center(
             .set_position(PhysicalPosition::new(x, y))
             .map_err(|error| format!("could not position window: {error}"))?;
         crate::system::hide_from_taskbar(hwnd);
+        // Re-clip to the client area on every size change so the rounded
+        // region always matches the panel and hides the native frame margins.
+        crate::system::apply_rounded_region(hwnd, CORNER_RADIUS * scale);
 
         Ok(clamped_height)
     }
@@ -213,11 +223,11 @@ pub fn show(app: &AppHandle) {
     }
 
     if let Err(error) = place_and_center(&window, WINDOW_WIDTH, EMPTY_HEIGHT, true) {
-        eprintln!("lumen: failed to place window: {error}");
+        crate::elog!("lumen: failed to place window: {error}");
     }
 
     if let Err(error) = window.show() {
-        eprintln!("lumen: failed to show window: {error}");
+        crate::elog!("lumen: failed to show window: {error}");
         return;
     }
 
@@ -258,7 +268,7 @@ pub fn hide(app: &AppHandle) {
                     crate::system::hide_from_taskbar(hwnd);
                 }
             }) {
-                eprintln!("lumen: could not queue taskbar style: {error}");
+                crate::elog!("lumen: could not queue taskbar style: {error}");
             }
         }
     }
@@ -277,6 +287,17 @@ pub fn toggle(app: &AppHandle) {
     } else {
         show(app);
     }
+}
+
+/// Show Lumen (when hidden) and ask the frontend to open Clipboard History.
+pub fn show_clipboard(app: &AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    if !window.is_visible().unwrap_or(false) {
+        show(app);
+    }
+    let _ = app.emit(EVENT_OPEN_CLIPBOARD, ());
 }
 
 /// Resize the window to fit the current content height, keeping it centered on

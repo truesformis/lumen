@@ -9,8 +9,17 @@ use crate::database::Database;
 use crate::indexing::scanner;
 
 pub fn load_exclusions(db: &Database) -> HashSet<String> {
-    let conn = db.reader();
-    scanner::excluded_names(&repository::list_exclusions(&conn))
+    let mut set = {
+        let conn = db.reader();
+        scanner::excluded_names(&repository::list_exclusions(&conn))
+    };
+    // Excluded file types share the same set with a `*.ext` marker so every
+    // scan, reconcile and live path check applies them without extra plumbing.
+    let search = crate::preferences::load_search_from_db(db);
+    for ext in search.excluded_types {
+        set.insert(format!("*.{}", ext.to_lowercase()));
+    }
+    set
 }
 
 /// Incrementally reconcile one root against the stored index.
@@ -91,7 +100,9 @@ pub fn apply_live_path(
     } else if path.is_file() {
         if let Ok(meta) = std::fs::metadata(path) {
             if let Some(rec) = repository::record_from_path(root_id, path, &meta) {
-                repository::upsert_file(&conn, &rec)?;
+                if !scanner::type_excluded(&rec.ext, exclusions) {
+                    repository::upsert_file(&conn, &rec)?;
+                }
             }
         }
     } else {

@@ -33,6 +33,7 @@ export interface ThemeController {
   label: string;
   nextLabel: string;
   cycleTheme: () => void;
+  setPreference: (next: ThemePreference) => void;
 }
 
 /**
@@ -40,7 +41,7 @@ export interface ThemeController {
  * bar cycles through System → Light → Dark and persists the override.
  */
 export function useTheme(): ThemeController {
-  const [preference, setPreference] = useState<ThemePreference>(readPreference);
+  const [preference, setPreferenceState] = useState<ThemePreference>(readPreference);
   const [systemTheme, setSystemTheme] = useState<EffectiveTheme>(readSystemTheme);
 
   useEffect(() => {
@@ -61,17 +62,18 @@ export function useTheme(): ThemeController {
     root.style.colorScheme = effectiveTheme;
   }, [effectiveTheme]);
 
-  const cycleTheme = useCallback(() => {
-    setPreference((current) => {
-      const next = CYCLE[(CYCLE.indexOf(current) + 1) % CYCLE.length];
-      try {
-        window.localStorage.setItem(STORAGE_KEY, next);
-      } catch {
-        // The theme still changes for this session if storage is blocked.
-      }
-      return next;
-    });
+  const setPreference = useCallback((next: ThemePreference) => {
+    setPreferenceState(next);
+    try {
+      window.localStorage.setItem(STORAGE_KEY, next);
+    } catch {
+      // The theme still changes for this session if storage is blocked.
+    }
   }, []);
+
+  const cycleTheme = useCallback(() => {
+    setPreference(CYCLE[(CYCLE.indexOf(preference) + 1) % CYCLE.length]);
+  }, [preference, setPreference]);
 
   const nextPreference = CYCLE[(CYCLE.indexOf(preference) + 1) % CYCLE.length];
 
@@ -81,5 +83,6 @@ export function useTheme(): ThemeController {
     label: LABELS[preference],
     nextLabel: LABELS[nextPreference],
     cycleTheme,
+    setPreference,
   };
 }

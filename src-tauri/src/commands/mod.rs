@@ -2,11 +2,15 @@
 
 pub mod applications;
 pub mod clipboard;
+pub mod extensions;
 pub mod files;
 pub mod indexing;
 pub mod quicklook;
 pub mod search;
+pub mod settings;
 pub mod smart;
+pub mod syscmd;
+pub mod updater;
 pub mod websearch;
 
 use std::path::Path;

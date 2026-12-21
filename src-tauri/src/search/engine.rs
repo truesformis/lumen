@@ -7,16 +7,21 @@ use rusqlite::types::Value;
 use rusqlite::{params, params_from_iter, Connection};
 
 use super::query_parser::{folder_alias, parse, ParsedQuery, RecentKind};
-use super::ranking::{self, AppScoreInput, ScoreInput};
+use super::ranking::{self, AppScoreInput, RankingPrefs, ScoreInput};
 use super::SearchResultItem;
 use crate::database::repository::{self, AppRow, FileRow};
 use crate::database::Database;
 
-const MAX_LOCAL_RESULTS: usize = 10;
-const MAX_APPS: usize = 5;
-const MAX_FILES: usize = 7;
-const MAX_CONTENT_RESULTS: usize = 4;
-const MAX_FOLDERS: usize = 4;
+/// Per-type caps scale with the configured result limit. At the default
+/// limit of 10 they give 5 applications, 7 files, 4 content matches and at
+/// most 4 folders, then the final list is truncated to the limit.
+fn result_caps(limit: usize) -> (usize, usize, usize, usize) {
+    let apps = ((5 * limit + 9) / 10).max(1);
+    let files = ((7 * limit + 9) / 10).max(1);
+    let content = ((4 * limit + 9) / 10).max(1);
+    let folders = files.min(4.max((limit + 2) / 3));
+    (apps, files, content, folders)
+}
 const SQL_CANDIDATE_LIMIT: i64 = 500;
 const FALLBACK_LIMIT: i64 = 2500;
 const CONTENT_CANDIDATE_LIMIT: i64 = 40;
@@ -291,10 +296,11 @@ fn score_file(
     parsed: &ParsedQuery,
     usage: &HashMap<String, (i64, i64)>,
     now: i64,
+    prefs: RankingPrefs,
 ) -> Option<FileCandidate> {
     let key = format!("file:{}", row.path.to_lowercase());
     let (count, last_used) = usage.get(&key).copied().unwrap_or((0, 0));
-    let score = ranking::score(
+    let score = ranking::score_with_prefs(
         &ScoreInput {
             name: &row.name,
             is_dir: row.kind == "folder",
@@ -306,6 +312,7 @@ fn score_file(
         },
         parsed,
         now,
+        prefs,
     )?;
     Some(FileCandidate {
         is_dir: row.kind == "folder",
@@ -405,6 +412,7 @@ fn search_content(
     parsed: &ParsedQuery,
     usage: &HashMap<String, (i64, i64)>,
     now: i64,
+    prefs: RankingPrefs,
 ) -> Vec<ContentCandidate> {
     let Some(match_expr) = content_match_expression(parsed) else {
         return Vec::new();
@@ -454,13 +462,14 @@ fn search_content(
         }
         let key = format!("file:{}", row.path.to_lowercase());
         let (count, last_used) = usage.get(&key).copied().unwrap_or((0, 0));
-        let score = ranking::content_score(
+        let score = ranking::content_score_with_prefs(
             rank,
             phrase_ids.contains(&row.id),
             count,
             last_used,
             row.modified,
             now,
+            prefs,
         );
         out.push(ContentCandidate { row, score, excerpt });
     }
@@ -474,6 +483,10 @@ pub fn search(db: &Database, raw_query: &str) -> Vec<SearchResultItem> {
     }
     let conn = db.reader();
     let now = ranking::now_secs();
+    let search_prefs = crate::preferences::load_search(&conn);
+    let prefs = RankingPrefs::from_search(&search_prefs);
+    let limit = search_prefs.result_limit.clamp(1, 100) as usize;
+    let (max_apps, max_files, max_content_results, max_folders) = result_caps(limit);
     let usage = repository::usage_map(&conn);
     let mut results: Vec<(f64, SearchResultItem)> = Vec::new();
 
@@ -483,7 +496,7 @@ pub fn search(db: &Database, raw_query: &str) -> Vec<SearchResultItem> {
     if include_apps {
         let apps = repository::load_apps(&conn);
         if parsed.recent == Some(RecentKind::Apps) && parsed.terms.is_empty() {
-            for (idx, u) in repository::usage_items(&conn, &["application"], MAX_APPS as i64)
+            for (idx, u) in repository::usage_items(&conn, &["application"], max_apps as i64)
                 .into_iter()
                 .enumerate()
             {
@@ -498,7 +511,7 @@ pub fn search(db: &Database, raw_query: &str) -> Vec<SearchResultItem> {
             for app in &apps {
                 let key = format!("app:{}", app.app_key);
                 let (count, last_used) = usage.get(&key).copied().unwrap_or((0, 0));
-                if let Some(score) = ranking::score_app(
+                if let Some(score) = ranking::score_app_with_prefs(
                     &AppScoreInput {
                         name: &app.name,
                         aliases: &app.aliases,
@@ -508,6 +521,7 @@ pub fn search(db: &Database, raw_query: &str) -> Vec<SearchResultItem> {
                     },
                     &parsed,
                     now,
+                    prefs,
                 ) {
                     scored_apps.push((score, app));
                 }
@@ -517,7 +531,7 @@ pub fn search(db: &Database, raw_query: &str) -> Vec<SearchResultItem> {
                     .unwrap_or(std::cmp::Ordering::Equal)
                     .then_with(|| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase()))
             });
-            for (score, app) in scored_apps.into_iter().take(MAX_APPS) {
+            for (score, app) in scored_apps.into_iter().take(max_apps) {
                 let (_, item) = app_item(app, score);
                 results.push((score, item));
             }
@@ -556,7 +570,7 @@ pub fn search(db: &Database, raw_query: &str) -> Vec<SearchResultItem> {
                         continue;
                     }
                 }
-                if let Some(mut c) = score_file(row, &parsed, &usage, now) {
+                if let Some(mut c) = score_file(row, &parsed, &usage, now, prefs) {
                     // Recently opened order is authoritative for this filter.
                     c.score = 10_000.0 - usage_index as f64;
                     candidates.push(c);
@@ -566,7 +580,7 @@ pub fn search(db: &Database, raw_query: &str) -> Vec<SearchResultItem> {
             let rows = query_files(&conn, &parsed, true, SQL_CANDIDATE_LIMIT);
             for (row_index, row) in rows.into_iter().enumerate() {
                 if seen_ids.insert(row.id) {
-                    if let Some(mut c) = score_file(row, &parsed, &usage, now) {
+                    if let Some(mut c) = score_file(row, &parsed, &usage, now, prefs) {
                         if parsed.recent == Some(RecentKind::Modified) && parsed.terms.is_empty() {
                             // SQL already ordered by modification time descending.
                             c.score = 10_000.0 - row_index as f64;
@@ -581,7 +595,7 @@ pub fn search(db: &Database, raw_query: &str) -> Vec<SearchResultItem> {
                 let fallback = query_files(&conn, &parsed, false, FALLBACK_LIMIT);
                 for row in fallback {
                     if seen_ids.insert(row.id) {
-                        if let Some(c) = score_file(row, &parsed, &usage, now) {
+                        if let Some(c) = score_file(row, &parsed, &usage, now, prefs) {
                             candidates.push(c);
                         }
                     }
@@ -591,7 +605,7 @@ pub fn search(db: &Database, raw_query: &str) -> Vec<SearchResultItem> {
             // already matched by name keeps its filename match.
             if !parsed.terms.is_empty() {
                 let filename_ids: HashSet<i64> = candidates.iter().map(|c| c.row.id).collect();
-                for content in search_content(&conn, &parsed, &usage, now) {
+                for content in search_content(&conn, &parsed, &usage, now, prefs) {
                     if !filename_ids.contains(&content.row.id) {
                         candidates.push(FileCandidate {
                             is_dir: false,
@@ -617,17 +631,17 @@ pub fn search(db: &Database, raw_query: &str) -> Vec<SearchResultItem> {
         let mut folder_count = 0usize;
         for c in candidates {
             if c.is_dir {
-                if folder_count >= MAX_FOLDERS {
+                if folder_count >= max_folders {
                     continue;
                 }
                 folder_count += 1;
             } else if c.match_source == Some("content") {
-                if content_count >= MAX_CONTENT_RESULTS {
+                if content_count >= max_content_results {
                     continue;
                 }
                 content_count += 1;
             } else {
-                if file_count >= MAX_FILES {
+                if file_count >= max_files {
                     continue;
                 }
                 file_count += 1;
@@ -639,7 +653,7 @@ pub fn search(db: &Database, raw_query: &str) -> Vec<SearchResultItem> {
 
     // Keep the strongest local results while reserving room for every family.
     results.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-    results.truncate(MAX_LOCAL_RESULTS);
+    results.truncate(limit);
 
     // Order by category for display: Applications, then files/folders.
     fn rank_kind(kind: &str) -> u8 {

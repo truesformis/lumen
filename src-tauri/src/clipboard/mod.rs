@@ -127,6 +127,7 @@ pub struct ClipboardShared {
     enabled: AtomicBool,
     retention_days: AtomicU32,
     excluded_apps: Mutex<Vec<String>>,
+    stop: AtomicBool,
 }
 
 impl ClipboardShared {
@@ -135,7 +136,13 @@ impl ClipboardShared {
             enabled: AtomicBool::new(settings.enabled),
             retention_days: AtomicU32::new(settings.retention_days),
             excluded_apps: Mutex::new(settings.excluded_apps.clone()),
+            stop: AtomicBool::new(false),
         }
+    }
+
+    /// Ask the monitor thread to stop (used when Lumen exits from the tray).
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::SeqCst);
     }
 
     pub fn apply(&self, settings: &ClipboardSettings) {
@@ -555,6 +562,9 @@ pub fn start_monitor(app: AppHandle, db: Arc<Database>) -> Arc<ClipboardShared> 
             let mut last_purge = unix_now();
             loop {
                 std::thread::sleep(POLL_INTERVAL);
+                if thread_shared.stop.load(Ordering::SeqCst) {
+                    break;
+                }
                 let sequence = system::clipboard_sequence();
                 if !thread_shared.enabled.load(Ordering::Relaxed) {
                     // While monitoring is off, follow the sequence so enabling
@@ -594,7 +604,7 @@ pub fn start_monitor(app: AppHandle, db: Arc<Database>) -> Arc<ClipboardShared> 
             }
         });
     if let Err(error) = spawn {
-        eprintln!("lumen: clipboard monitor did not start: {error}");
+        crate::elog!("lumen: clipboard monitor did not start: {error}");
     }
     shared
 }

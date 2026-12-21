@@ -216,7 +216,18 @@ export const ResultItem = memo(function ResultItem({
             )}
           </span>
         )}
-        {smart && !smartError && smart.category !== "currency" && smart.copyValue && (
+        {smart && !smartError && smart.category === "command" && (
+          <span className="smart-hint">
+            {t(
+              smart.command?.severity === "info"
+                ? "command.hintCopy"
+                : smart.command?.requiresConfirmation
+                  ? "command.hintConfirm"
+                  : "command.hintRun",
+            )}
+          </span>
+        )}
+        {smart && !smartError && smart.category !== "currency" && smart.category !== "command" && smart.copyValue && (
           <span className="smart-hint">{t("smart.enterCopies")}</span>
         )}
       </span>

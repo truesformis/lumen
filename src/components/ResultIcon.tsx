@@ -47,9 +47,140 @@ export const ResultIcon = memo(function ResultIcon({
         <FaviconArt provider={spec.provider} url={faviconUrl} />
       )}
       {spec.type === "web" && !faviconUrl && <WebArt provider={spec.provider} />}
+      {spec.type === "command" && <CommandArt name={spec.icon} />}
     </span>
   );
 });
+
+function CommandArt({ name }: { name: string }) {
+  return (
+    <span className="tile-art command-art">
+      <svg
+        viewBox="0 0 24 24"
+        className="h-[18px] w-[18px]"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.9"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        {commandGlyph(name)}
+      </svg>
+    </span>
+  );
+}
+
+function commandGlyph(name: string) {
+  switch (name) {
+    case "power":
+      return (
+        <>
+          <path d="M12 3v9" />
+          <path d="M7.5 6.3a8 8 0 1 0 9 0" />
+        </>
+      );
+    case "restart":
+      return (
+        <>
+          <path d="M20 11a8 8 0 1 0-2.3 6.3" />
+          <path d="M20 4v7h-7" />
+        </>
+      );
+    case "lock":
+      return (
+        <>
+          <rect x="4" y="11" width="16" height="10" rx="2" />
+          <path d="M8 11V8a4 4 0 0 1 8 0v3" />
+        </>
+      );
+    case "moon":
+      return <path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z" />;
+    case "trash":
+      return (
+        <>
+          <path d="M4 7h16" />
+          <path d="M9 7V4h6v3" />
+          <path d="M6 7l1 13h10l1-13" />
+          <path d="M10 11v6M14 11v6" />
+        </>
+      );
+    case "volume":
+      return (
+        <>
+          <path d="M4 9v6h4l5 4V5L8 9H4Z" />
+          <path d="M16 9a4 4 0 0 1 0 6" />
+          <path d="M18.5 6.5a8 8 0 0 1 0 11" />
+        </>
+      );
+    case "settings":
+      return (
+        <>
+          <circle cx="12" cy="12" r="3" />
+          <path d="M12 2v3M12 19v3M4.9 4.9 7 7M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1" />
+        </>
+      );
+    case "window":
+      return (
+        <>
+          <rect x="3" y="4" width="18" height="16" rx="2" />
+          <path d="M3 9h18" />
+        </>
+      );
+    case "battery":
+      return (
+        <>
+          <rect x="2" y="7" width="16" height="10" rx="2" />
+          <path d="M22 11v2M6 10v4M10 10v4" />
+        </>
+      );
+    case "memory":
+      return (
+        <>
+          <rect x="6" y="6" width="12" height="12" rx="2" />
+          <path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4" />
+        </>
+      );
+    case "disk":
+      return (
+        <>
+          <rect x="3" y="5" width="18" height="14" rx="2" />
+          <path d="M3 15h18M7 18h.01M11 18h.01" />
+        </>
+      );
+    case "cpu":
+      return (
+        <>
+          <rect x="7" y="7" width="10" height="10" rx="2" />
+          <rect x="10" y="10" width="4" height="4" />
+          <path d="M9 4v3M15 4v3M9 17v3M15 17v3M4 9h3M4 15h3M17 9h3M17 15h3" />
+        </>
+      );
+    case "extension":
+      return (
+        <>
+          <rect x="4" y="4" width="6" height="6" rx="1" />
+          <rect x="14" y="4" width="6" height="6" rx="1" />
+          <rect x="4" y="14" width="6" height="6" rx="1" />
+          <rect x="14" y="14" width="6" height="6" rx="1" />
+        </>
+      );
+    case "info":
+      return (
+        <>
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 11v6M12 7.5h.01" />
+        </>
+      );
+    default:
+      return (
+        <>
+          <path d="M4 6l6 6-6 6" />
+          <path d="M12 18h8" />
+        </>
+      );
+  }
+}
 
 function TileArt({ spec }: { spec: TileIconSpec }) {
   return (

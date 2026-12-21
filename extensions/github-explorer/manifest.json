@@ -1,0 +1,57 @@
+{
+  "manifestVersion": 1,
+  "id": "github-explorer",
+  "name": "GitHub Explorer",
+  "version": "1.0.0",
+  "description": "Search public GitHub repositories and open GitHub Trending from Lumen.",
+  "author": "Lumen",
+  "lumen": {
+    "minVersion": "0.1.0",
+    "apiVersion": 1
+  },
+  "permissions": [
+    "search:provide",
+    "commands",
+    "network:api.github.com",
+    "links:github.com"
+  ],
+  "searchProviders": [
+    {
+      "id": "repositories",
+      "name": "GitHub repositories",
+      "description": "Search public repositories on GitHub",
+      "trigger": "gh",
+      "url": "https://api.github.com/search/repositories?q={query}&per_page=5",
+      "headers": {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "Lumen-Launcher"
+      },
+      "resultsPath": "items",
+      "titlePath": "full_name",
+      "urlPath": "html_url",
+      "snippetPath": "description",
+      "metaPath": "stargazers_count",
+      "maxResults": 5
+    }
+  ],
+  "commands": [
+    {
+      "id": "trending",
+      "trigger": "gh trending",
+      "title": {
+        "en": "GitHub Trending",
+        "it": "Tendenze GitHub",
+        "de": "GitHub-Trends"
+      },
+      "description": {
+        "en": "Open today's trending repositories on GitHub",
+        "it": "Apri i repository di tendenza di oggi su GitHub",
+        "de": "Heutige Trend-Repositories auf GitHub öffnen"
+      },
+      "action": {
+        "type": "openUrl",
+        "url": "https://github.com/trending"
+      }
+    }
+  ]
+}

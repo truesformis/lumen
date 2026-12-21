@@ -43,6 +43,13 @@ pub fn web_clear_api_key(db: State<'_, Arc<Database>>) -> Result<WebSettings, St
 }
 
 #[tauri::command]
+pub fn web_clear_cache(db: State<'_, Arc<Database>>) -> Result<WebSettings, String> {
+    let conn = db.writer();
+    websearch::clear_cache(&conn)?;
+    Ok(websearch::load_settings(&conn))
+}
+
+#[tauri::command]
 pub async fn web_search(
     query: String,
     db: State<'_, Arc<Database>>,

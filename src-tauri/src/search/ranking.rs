@@ -137,18 +137,57 @@ fn term_match(term: &str, name: &str, name_words: &[&str], allow_fuzzy: bool) ->
     None
 }
 
-fn usage_boost(count: i64, last_used: i64, now: i64) -> f64 {
-    if count <= 0 || last_used <= 0 {
+/// User-adjustable ranking preferences (Settings → Search).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RankingPrefs {
+    /// Boost items opened often.
+    pub usage: bool,
+    /// Boost recently opened / recently modified items.
+    pub recency: bool,
+    /// Allow typo-tolerant fuzzy matches.
+    pub fuzzy: bool,
+}
+
+impl Default for RankingPrefs {
+    fn default() -> Self {
+        Self {
+            usage: true,
+            recency: true,
+            fuzzy: true,
+        }
+    }
+}
+
+impl RankingPrefs {
+    pub fn from_search(settings: &crate::preferences::SearchSettings) -> Self {
+        Self {
+            usage: settings.ranking_usage,
+            recency: settings.ranking_recency,
+            fuzzy: settings.ranking_fuzzy,
+        }
+    }
+}
+
+fn usage_boost(count: i64, last_used: i64, now: i64, prefs: RankingPrefs) -> f64 {
+    if count <= 0 || last_used <= 0 || (!prefs.usage && !prefs.recency) {
         return 0.0;
     }
-    let freq = (count.min(20) as f64).ln_1p() * 9.0;
-    let age_days = ((now - last_used).max(0) as f64) / 86400.0;
-    let recency = 26.0 * (-age_days / 14.0).exp();
+    let freq = if prefs.usage {
+        (count.min(20) as f64).ln_1p() * 9.0
+    } else {
+        0.0
+    };
+    let recency = if prefs.recency {
+        let age_days = ((now - last_used).max(0) as f64) / 86400.0;
+        26.0 * (-age_days / 14.0).exp()
+    } else {
+        0.0
+    };
     freq + recency
 }
 
-fn modified_boost(modified: i64, now: i64) -> f64 {
-    if modified <= 0 {
+fn modified_boost(modified: i64, now: i64, include_recency: bool) -> f64 {
+    if modified <= 0 || !include_recency {
         return 0.0;
     }
     let age_days = ((now - modified).max(0) as f64) / 86400.0;
@@ -168,6 +207,15 @@ pub struct ScoreInput<'a> {
 
 /// Returns `None` when the candidate does not satisfy all query terms.
 pub fn score(input: &ScoreInput<'_>, parsed: &ParsedQuery, now: i64) -> Option<f64> {
+    score_with_prefs(input, parsed, now, RankingPrefs::default())
+}
+
+pub fn score_with_prefs(
+    input: &ScoreInput<'_>,
+    parsed: &ParsedQuery,
+    now: i64,
+    prefs: RankingPrefs,
+) -> Option<f64> {
     let name = input.name.to_lowercase();
     let name_clean = name.strip_suffix(".exe").unwrap_or(&name).to_string();
     let dir = input.dir.to_lowercase();
@@ -190,7 +238,7 @@ pub fn score(input: &ScoreInput<'_>, parsed: &ParsedQuery, now: i64) -> Option<f
         };
         let mut term_total = 0.0;
         for term in &parsed.terms {
-            let in_name = term_match(term, &name_clean, &name_words, true);
+            let in_name = term_match(term, &name_clean, &name_words, prefs.fuzzy);
             let in_dir = if dir.contains(term.as_str()) {
                 Some(PATH_CONTAINS)
             } else {
@@ -219,9 +267,9 @@ pub fn score(input: &ScoreInput<'_>, parsed: &ParsedQuery, now: i64) -> Option<f
     } else {
         total += FILE_BASE;
     }
-    total += usage_boost(input.usage_count, input.last_used, now);
+    total += usage_boost(input.usage_count, input.last_used, now, prefs);
     if parsed.recent.is_some() || parsed.terms.is_empty() {
-        total += modified_boost(input.modified, now);
+        total += modified_boost(input.modified, now, prefs.recency);
     }
     // Tiny tie-breaker preferring shorter names.
     total -= name.len() as f64 * 0.01;
@@ -314,6 +362,15 @@ fn alias_match_score(
 /// alias > publisher. Alias and publisher matches are bounded below direct
 /// partial name matches while keeping the existing usage and base bonuses.
 pub fn score_app(input: &AppScoreInput<'_>, parsed: &ParsedQuery, now: i64) -> Option<f64> {
+    score_app_with_prefs(input, parsed, now, RankingPrefs::default())
+}
+
+pub fn score_app_with_prefs(
+    input: &AppScoreInput<'_>,
+    parsed: &ParsedQuery,
+    now: i64,
+    prefs: RankingPrefs,
+) -> Option<f64> {
     let name = input.name.to_lowercase();
     let name_clean = name.strip_suffix(".exe").unwrap_or(&name).to_string();
     let name_words: Vec<&str> = name_clean
@@ -337,7 +394,7 @@ pub fn score_app(input: &AppScoreInput<'_>, parsed: &ParsedQuery, now: i64) -> O
         let mut direct_total = 0.0;
         let mut direct_all = true;
         for term in &parsed.terms {
-            if let Some(value) = term_match(term, &name_clean, &name_words, true) {
+            if let Some(value) = term_match(term, &name_clean, &name_words, prefs.fuzzy) {
                 direct_total += value;
             } else {
                 direct_all = false;
@@ -373,7 +430,7 @@ pub fn score_app(input: &AppScoreInput<'_>, parsed: &ParsedQuery, now: i64) -> O
                 let mut value_total = 0.0;
                 let mut all_match = true;
                 for term in &parsed.terms {
-                    if let Some(value) = term_match(term, &publisher_norm, &publisher_words, true) {
+                    if let Some(value) = term_match(term, &publisher_norm, &publisher_words, prefs.fuzzy) {
                         value_total += value;
                     } else {
                         all_match = false;
@@ -398,7 +455,7 @@ pub fn score_app(input: &AppScoreInput<'_>, parsed: &ParsedQuery, now: i64) -> O
         total += best;
     }
 
-    total += usage_boost(input.usage_count, input.last_used, now);
+    total += usage_boost(input.usage_count, input.last_used, now, prefs);
     total -= name.len() as f64 * 0.01;
     Some(total)
 }
@@ -419,13 +476,33 @@ pub fn content_score(
     modified: i64,
     now: i64,
 ) -> f64 {
+    content_score_with_prefs(
+        bm25,
+        exact_phrase,
+        usage_count,
+        last_used,
+        modified,
+        now,
+        RankingPrefs::default(),
+    )
+}
+
+pub fn content_score_with_prefs(
+    bm25: f64,
+    exact_phrase: bool,
+    usage_count: i64,
+    last_used: i64,
+    modified: i64,
+    now: i64,
+    prefs: RankingPrefs,
+) -> f64 {
     let relevance = (-bm25).max(0.0);
     let mut total = CONTENT_BASE + CONTENT_RELEVANCE_MAX * (relevance / (relevance + 4.0));
     if exact_phrase {
         total += CONTENT_PHRASE_BONUS;
     }
-    total += usage_boost(usage_count, last_used, now) * 0.5;
-    total += modified_boost(modified, now) * 0.3;
+    total += usage_boost(usage_count, last_used, now, prefs) * 0.5;
+    total += modified_boost(modified, now, prefs.recency) * 0.3;
     total
 }
 

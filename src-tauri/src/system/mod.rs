@@ -1,6 +1,8 @@
 //! Thin Windows-specific helpers for monitor placement, window styling,
 //! taskbar visibility and launching items through the Windows shell.
 
+pub mod secret;
+
 /// Files and operation read from the Windows clipboard (`CF_HDROP` plus the
 /// preferred drop effect used by Explorer for cut versus copy).
 #[derive(Debug, Clone, Default)]
@@ -15,6 +17,10 @@ mod platform {
     use std::mem::{size_of, zeroed};
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use std::ptr;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::OnceLock;
+
+    use tauri::{AppHandle, Emitter};
 
     use super::ClipboardFiles;
     use windows_sys::Win32::Foundation::{GlobalFree, HWND, POINT, RECT};
@@ -141,6 +147,35 @@ mod platform {
     }
 
     const BORDERLESS_SUBCLASS_ID: usize = 0x4C55_4D45;
+    const WM_SYSKEYDOWN: u32 = 0x0104;
+    const WM_SYSCHAR: u32 = 0x0106;
+    const WM_SYSCOMMAND: u32 = 0x0112;
+    const SC_KEYMENU: usize = 0xF100;
+    const VK_SPACE: usize = 0x20;
+
+    pub const EVENT_SHORTCUT_CAPTURE: &str = "lumen://shortcut-capture";
+    static SHORTCUT_RECORDING: AtomicBool = AtomicBool::new(false);
+    static SHORTCUT_APP: OnceLock<AppHandle> = OnceLock::new();
+
+    /// Store the app handle used to forward the native Alt+Space key press to
+    /// the shortcut recorder. Chromium does not deliver Alt+Space keydown to
+    /// the page, so the frameless window subclass captures it directly.
+    pub fn init_shortcut_capture(app: AppHandle) {
+        let _ = SHORTCUT_APP.set(app);
+    }
+
+    /// Tell the window subclass whether the shortcut recorder is listening.
+    pub fn set_shortcut_recording(active: bool) {
+        SHORTCUT_RECORDING.store(active, Ordering::SeqCst);
+    }
+
+    fn notify_alt_space_recording() {
+        if SHORTCUT_RECORDING.swap(false, Ordering::SeqCst) {
+            if let Some(app) = SHORTCUT_APP.get() {
+                let _ = app.emit(EVENT_SHORTCUT_CAPTURE, "Alt+Space");
+            }
+        }
+    }
 
     /// Window subclass that keeps the frameless window truly caption-free.
     ///
@@ -170,6 +205,23 @@ mod platform {
             // otherwise restore caption insets.
             WM_NCCALCSIZE if wparam == 0 => 0,
             WM_NCPAINT => 0,
+            // Alt+Space opens the native window menu by default. Lumen uses
+            // Alt+Space as its launcher shortcut, and the shortcut recorder
+            // must be able to capture it again after a shortcut change.
+            WM_SYSKEYDOWN if wparam == VK_SPACE => {
+                notify_alt_space_recording();
+                0
+            }
+            WM_SYSCHAR if wparam == VK_SPACE => {
+                notify_alt_space_recording();
+                0
+            }
+            // Chromium routes Alt+Space through the native window menu command.
+            // Swallow it and forward the key press to an active recorder.
+            WM_SYSCOMMAND if (wparam & 0xFFF0) == SC_KEYMENU && lparam == VK_SPACE as isize => {
+                notify_alt_space_recording();
+                0
+            }
             // Still notify Tao of activation, but skip the non-client repaint.
             WM_NCACTIVATE => DefSubclassProc(hwnd, msg, wparam, -1),
             _ => DefSubclassProc(hwnd, msg, wparam, lparam),
@@ -276,7 +328,8 @@ mod platform {
     /// invisible shadow margins around the client area on Windows. The region
     /// must therefore start at the client origin and cover the client size,
     /// otherwise the panel is shifted and its right/bottom edges are cut off.
-    #[allow(dead_code)]
+    /// Clipping to the client area also removes the native frame margins, which
+    /// otherwise paint a light strip around the floating panel.
     pub fn apply_rounded_region(hwnd: isize, radius_px: f64) {
         let Some((left, top, width, height)) = client_frame(hwnd) else {
             return;
@@ -827,9 +880,10 @@ pub use app_support::{
 
 #[cfg(target_os = "windows")]
 pub use platform::{
-    activate, client_insets, copy_files_to_clipboard,
+    activate, apply_rounded_region, client_insets, copy_files_to_clipboard,
     copy_text_to_clipboard, display_for_window, display_under_cursor, extract_icon_png,
-    hide_from_taskbar, lower_thread_priority, open_terminal, open_with, pick_folder_dialog,
-    prefer_round_corners, read_clipboard_files, recycle_path, reveal_in_explorer, shell_open,
-    show_properties, strip_native_caption, take_hbitmap_rgba,
+    hide_from_taskbar, init_shortcut_capture, lower_thread_priority, open_terminal, open_with,
+    pick_folder_dialog, prefer_round_corners, read_clipboard_files, recycle_path,
+    reveal_in_explorer, set_shortcut_recording, shell_open, show_properties, strip_native_caption,
+    take_hbitmap_rgba,
 };

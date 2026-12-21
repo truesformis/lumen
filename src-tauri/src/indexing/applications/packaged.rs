@@ -15,7 +15,7 @@ pub fn discover_packaged() -> Vec<AppCandidate> {
     let manager = match PackageManager::new() {
         Ok(manager) => manager,
         Err(error) => {
-            eprintln!("lumen: packaged app manager unavailable: {error}");
+            crate::elog!("lumen: packaged app manager unavailable: {error}");
             return out;
         }
     };
@@ -24,7 +24,7 @@ pub fn discover_packaged() -> Vec<AppCandidate> {
     let packages = match manager.FindPackagesByUserSecurityId(&HSTRING::new()) {
         Ok(packages) => packages,
         Err(error) => {
-            eprintln!("lumen: packaged app enumeration failed: {error}");
+            crate::elog!("lumen: packaged app enumeration failed: {error}");
             return out;
         }
     };

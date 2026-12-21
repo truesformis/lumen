@@ -2786,3 +2786,139 @@ html.browser-preview .lumen-panel {
   border-radius: 999px;
   background: var(--separator);
 }
+
+/* ------------------------------------------------------------------ */
+/*  Milestone 8: settings, commands, updater and extensions           */
+/* ------------------------------------------------------------------ */
+
+.shortcut-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 0;
+}
+
+.shortcut-field {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.shortcut-value {
+  min-width: 148px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  background: var(--control-bg);
+  box-shadow: inset 0 0 0 1px var(--separator);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  text-align: center;
+}
+
+.shortcut-value.is-recording {
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.settings-inline-error {
+  margin-top: 6px;
+  color: var(--danger);
+  font-size: 11.5px;
+  line-height: 16px;
+  word-break: break-word;
+}
+
+.settings-subheading {
+  margin-top: 12px;
+}
+
+.settings-section-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.update-progress {
+  height: 6px;
+  margin: 8px 0 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--control-bg);
+}
+
+.update-progress-bar {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 160ms ease;
+}
+
+.update-notes {
+  margin-top: 10px;
+}
+
+.update-notes-text {
+  margin-top: 3px;
+  max-height: 110px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+}
+
+.update-actions {
+  display: flex;
+  gap: 7px;
+  margin-top: 10px;
+}
+
+.extension-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: var(--control-bg);
+}
+
+.extension-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.extension-card .settings-switch {
+  margin-top: 2px;
+}
+
+.extension-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.extension-command {
+  color: var(--text-secondary);
+  font-size: 11.5px;
+}
+
+.extension-command code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--dialog-bg);
+  color: var(--text-primary);
+  font-size: 11px;
+}
+
+.extension-chip {
+  margin: 0;
+}
+
+.command-art {
+  background: linear-gradient(145deg, #5c6a82 0%, #343f55 100%);
+  color: #ffffff;
+}

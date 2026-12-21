@@ -1,6 +1,7 @@
 import { AnimatePresence, motion, MotionConfig } from "framer-motion";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { CommandConfirmDialog } from "./components/CommandConfirmDialog";
 import { EmptyState } from "./components/EmptyState";
 import { SearchBar } from "./components/SearchBar";
 import { SearchResults } from "./components/SearchResults";
@@ -28,6 +29,7 @@ import {
   SettingsPanel,
   type SettingsTab,
 } from "./features/settings/SettingsPanel";
+import { useExtensionSearch } from "./features/extensions/useExtensionSearch";
 import { mapSmartResult } from "./features/smart/smartModel";
 import { useSmartSearch } from "./features/smart/useSmartSearch";
 import { mapWebResult } from "./features/web/webModel";
@@ -54,16 +56,23 @@ import {
   listenToCurrencyUpdated,
   listenToIndexStatus,
   listenToLumenEvent,
+  listenToOpenClipboard,
+  listenToTrayAction,
+  listenToUpdateAvailable,
   openResult,
 } from "./services/windowService";
 import type {
   AppActionInfo,
+  CommandPayload,
   DisplayResult,
   FileActionOutcome,
+  GeneralSettings,
   IndexStatus,
   SearchResponse,
+  SettingsOverview,
   ThemePreference,
   ToastMessage,
+  UpdateInfo,
 } from "./types";
 
 const TOAST_DURATION_INFO = 4200;
@@ -96,8 +105,8 @@ interface MenuState {
 }
 
 export default function App() {
-  const { preference, cycleTheme } = useTheme();
-  const { t } = useI18n();
+  const { preference, cycleTheme, setPreference } = useTheme();
+  const { t, locale, setLocale } = useI18n();
   const tauri = isTauriRuntime();
 
   // In Tauri the window stays hidden until the backend says it is visible.
@@ -110,11 +119,18 @@ export default function App() {
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>("search");
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
+  const [checkUpdatesSignal, setCheckUpdatesSignal] = useState(0);
   const [clipboardOpen, setClipboardOpen] = useState(false);
   const [currencyVersion, setCurrencyVersion] = useState(0);
   const [webRefreshKey, setWebRefreshKey] = useState(0);
   const [dialog, setDialog] = useState<DialogState | null>(null);
+  const [commandDialog, setCommandDialog] = useState<{
+    result: DisplayResult;
+    payload: CommandPayload;
+  } | null>(null);
+  const [commandBusy, setCommandBusy] = useState(false);
+  const [commandError, setCommandError] = useState<string | null>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
@@ -138,6 +154,8 @@ export default function App() {
   const actionBusyRef = useRef(false);
   const toastIdRef = useRef(0);
   const lastCompletedRef = useRef<number | null>(null);
+  const generalRef = useRef<GeneralSettings | null>(null);
+  const pendingUpdateRef = useRef<UpdateInfo | null>(null);
 
   const showToast = useCallback(
     (
@@ -180,6 +198,7 @@ export default function App() {
     query,
     tauri && mainSearchActive,
     currencyVersion + webRefreshKey,
+    locale,
   );
   const smartResults = useMemo(() => smartRaw.map(mapSmartResult), [smartRaw]);
 
@@ -199,6 +218,15 @@ export default function App() {
           webState.response.cached ? ` · ${t("web.cached")}` : ""
         }`
       : null;
+  const extensionRaw = useExtensionSearch(query, webActive, locale);
+  const extensionResults = useMemo(
+    () => extensionRaw.map(mapWebResult),
+    [extensionRaw],
+  );
+  const combinedWebResults = useMemo(
+    () => [...webResults, ...extensionResults],
+    [webResults, extensionResults],
+  );
   const responseLabels = useMemo(
     () => ({
       applications: t("section.applications"),
@@ -208,6 +236,7 @@ export default function App() {
       calculator: t("section.calculator"),
       conversion: t("section.conversion"),
       currency: t("section.currency"),
+      command: t("section.command"),
     }),
     [t],
   );
@@ -216,7 +245,7 @@ export default function App() {
       hasQuery
         ? buildResponse(localResults, query, {
             smartResults,
-            webResults,
+            webResults: combinedWebResults,
             webHint,
             labels: responseLabels,
           })
@@ -226,7 +255,7 @@ export default function App() {
       localResults,
       query,
       smartResults,
-      webResults,
+      combinedWebResults,
       webHint,
       responseLabels,
     ],
@@ -260,32 +289,92 @@ export default function App() {
     [hasQuery, query],
   );
 
+  const applyOverview = useCallback(
+    (next: SettingsOverview) => {
+      generalRef.current = next.general;
+      setPreference(next.general.theme);
+      setLocale(next.general.language);
+    },
+    [setLocale, setPreference],
+  );
+
+  const openSettings = useCallback(
+    (nextTab: SettingsTab = "general") => {
+      closeQuickLook();
+      setClipboardOpen(false);
+      setDialog(null);
+      setCommandDialog(null);
+      setCommandError(null);
+      setMenu(null);
+      setSettingsTab(nextTab);
+      setSettingsOpen(true);
+    },
+    [closeQuickLook],
+  );
+
+  const showUpdateToast = useCallback(
+    (info: UpdateInfo) => {
+      showToast("info", t("system.updateAvailableTitle", { version: info.version }), {
+        actionLabel: t("system.updateAvailableAction"),
+        onAction: () => {
+          openSettings("system");
+          setCheckUpdatesSignal((value) => value + 1);
+        },
+      });
+    },
+    [openSettings, showToast, t],
+  );
+
   const handleOpened = useCallback(() => {
     visibleRef.current = true;
     openingRef.current = false;
-    setQuery("");
+    if (!generalRef.current || generalRef.current.resetQueryOnOpen) {
+      setQuery("");
+    }
     setSelectedIndex(0);
     setSettingsOpen(false);
-    setSettingsTab("search");
+    setSettingsTab("general");
     setClipboardOpen(false);
     setDialog(null);
+    setCommandDialog(null);
+    setCommandError(null);
     setMenu(null);
     closeQuickLook();
     void refreshClipboard();
 
     const warning = hotkeyWarningRef.current;
+    const pendingUpdate = pendingUpdateRef.current;
+    pendingUpdateRef.current = null;
     if (warning) {
       toastIdRef.current += 1;
       setToast({ id: toastIdRef.current, tone: "warning", text: warning });
+    } else if (pendingUpdate) {
+      showUpdateToast(pendingUpdate);
     } else {
       setToast(null);
     }
     setVisible(true);
-  }, [closeQuickLook, refreshClipboard]);
+  }, [closeQuickLook, refreshClipboard, showUpdateToast]);
+
+  const handleOpenClipboard = useCallback(() => {
+    if (!visibleRef.current) {
+      handleOpened();
+    }
+    closeQuickLook();
+    setDialog(null);
+    setCommandDialog(null);
+    setCommandError(null);
+    setMenu(null);
+    setSettingsOpen(false);
+    setClipboardOpen(true);
+  }, [closeQuickLook, handleOpened]);
 
   const requestClose = useCallback(() => {
     setMenu(null);
     setClipboardOpen(false);
+    setDialog(null);
+    setCommandDialog(null);
+    setCommandError(null);
     closeQuickLook();
     if (!visibleRef.current) {
       return;
@@ -300,11 +389,57 @@ export default function App() {
       setSelectedIndex(0);
       setToast(null);
       setDialog(null);
+      setCommandDialog(null);
+      setCommandError(null);
       setMenu(null);
       setClipboardOpen(false);
       closeQuickLook();
     },
     [closeQuickLook],
+  );
+
+  const closesAfterCommand = (id: string) =>
+    id === "shutdown" ||
+    id === "restart" ||
+    id === "sleep" ||
+    id === "lock" ||
+    id === "open_settings" ||
+    id === "task_manager";
+
+  const runSystemCommand = useCallback(
+    async (payload: CommandPayload, confirmed: boolean): Promise<boolean> => {
+      try {
+        const outcome = await lumenApi.systemCommandExecute(
+          payload.id,
+          payload.args,
+          confirmed,
+          locale,
+        );
+        if (!outcome.ok) {
+          showToast("warning", outcome.message);
+          return false;
+        }
+        if (payload.severity === "info") {
+          const value = outcome.info ?? outcome.message;
+          const copied = await lumenApi.copyText(value);
+          if (copied.ok) {
+            showToast("info", t("smart.copied", { value }));
+          } else {
+            showToast("warning", copied.message ?? t("smart.copyFailed"));
+          }
+          return true;
+        }
+        showToast("info", outcome.message);
+        if (closesAfterCommand(payload.id)) {
+          requestClose();
+        }
+        return true;
+      } catch (error) {
+        showToast("warning", t("command.failed", { error: String(error) }));
+        return false;
+      }
+    },
+    [locale, requestClose, showToast, t],
   );
 
   const activateResult = useCallback(
@@ -316,7 +451,44 @@ export default function App() {
 
       try {
         if (result.kind === "smart") {
-          const copyValue = result.smart?.copyValue ?? "";
+          const smart = result.smart;
+          if (smart?.category === "command" && smart.command) {
+            const payload = smart.command;
+            if (!isTauriRuntime()) {
+              showToast("info", t("command.nativeOnly"));
+              return;
+            }
+            if (payload.id.startsWith("ext:")) {
+              try {
+                const message = await lumenApi.extensionCommandExecute(
+                  payload.id,
+                  locale,
+                );
+                showToast("info", message);
+                if (payload.severity === "normal") {
+                  requestClose();
+                }
+              } catch (error) {
+                showToast(
+                  "warning",
+                  t("command.extensionFailed", { error: String(error) }),
+                );
+              }
+              return;
+            }
+            if (payload.severity === "info") {
+              await runSystemCommand(payload, false);
+              return;
+            }
+            if (payload.requiresConfirmation) {
+              setCommandError(null);
+              setCommandDialog({ result, payload });
+              return;
+            }
+            await runSystemCommand(payload, false);
+            return;
+          }
+          const copyValue = smart?.copyValue ?? "";
           if (!copyValue) {
             return;
           }
@@ -382,7 +554,7 @@ export default function App() {
         openingRef.current = false;
       }
     },
-    [requestClose, showToast, t],
+    [locale, requestClose, runSystemCommand, showToast, t],
   );
 
   const handleOpenResult = useCallback(
@@ -405,21 +577,9 @@ export default function App() {
     });
   }, []);
 
-  const openSettings = useCallback(
-    (nextTab: SettingsTab = "search") => {
-      closeQuickLook();
-      setClipboardOpen(false);
-      setDialog(null);
-      setMenu(null);
-      setSettingsTab(nextTab);
-      setSettingsOpen(true);
-    },
-    [closeQuickLook],
-  );
-
   const closeSettings = useCallback(() => {
     setSettingsOpen(false);
-    setSettingsTab("search");
+    setSettingsTab("general");
     setRefreshKey((key) => key + 1);
     setWebRefreshKey((key) => key + 1);
     focusSearchInput();
@@ -430,7 +590,7 @@ export default function App() {
       closeSettings();
       return;
     }
-    openSettings("search");
+    openSettings("general");
     focusSearchInput();
   }, [settingsOpen, closeSettings, openSettings, focusSearchInput]);
 
@@ -798,6 +958,36 @@ export default function App() {
     [dialog, showToast],
   );
 
+  const handleConfirmCommand = useCallback(async () => {
+    if (!commandDialog || commandBusy) {
+      return;
+    }
+    setCommandBusy(true);
+    setCommandError(null);
+    const { payload } = commandDialog;
+    try {
+      const outcome = await lumenApi.systemCommandExecute(
+        payload.id,
+        payload.args,
+        true,
+        locale,
+      );
+      if (outcome.ok) {
+        setCommandDialog(null);
+        showToast("info", outcome.message);
+        if (closesAfterCommand(payload.id)) {
+          requestClose();
+        }
+      } else {
+        setCommandError(outcome.message);
+      }
+    } catch (error) {
+      setCommandError(t("command.failed", { error: String(error) }));
+    } finally {
+      setCommandBusy(false);
+    }
+  }, [commandBusy, commandDialog, locale, requestClose, showToast, t]);
+
   const runAction = useCallback(
     (action: ActionId, result: DisplayResult) => {
       void handleAction(action, result);
@@ -847,6 +1037,22 @@ export default function App() {
         const offCurrency = await listenToCurrencyUpdated(() => {
           setCurrencyVersion((value) => value + 1);
         });
+        const offClipboard = await listenToOpenClipboard(handleOpenClipboard);
+        const offTray = await listenToTrayAction((action) => {
+          if (action === "settings") {
+            openSettings("general");
+          } else if (action === "check-updates") {
+            openSettings("system");
+            setCheckUpdatesSignal((value) => value + 1);
+          }
+        });
+        const offUpdate = await listenToUpdateAvailable((info) => {
+          if (visibleRef.current) {
+            showUpdateToast(info);
+          } else {
+            pendingUpdateRef.current = info;
+          }
+        });
 
         if (disposed) {
           offOpened();
@@ -854,6 +1060,9 @@ export default function App() {
           offStatus();
           offApps();
           offCurrency();
+          offClipboard();
+          offTray();
+          offUpdate();
           return;
         }
         cleanup = () => {
@@ -862,7 +1071,19 @@ export default function App() {
           offStatus();
           offApps();
           offCurrency();
+          offClipboard();
+          offTray();
+          offUpdate();
         };
+
+        lumenApi
+          .appSettingsGet()
+          .then((overview) => {
+            if (!disposed) {
+              applyOverview(overview);
+            }
+          })
+          .catch((error) => console.error("Lumen: app_settings_get failed", error));
 
         const boot = await bootstrapLumen();
         if (disposed) {
@@ -872,7 +1093,9 @@ export default function App() {
         lastCompletedRef.current = boot.indexStatus.lastCompleted;
 
         if (!boot.hotkey.registered) {
-          hotkeyWarningRef.current = `${boot.hotkey.shortcut} is already in use by another app. Close that app, then restart Lumen.`;
+          hotkeyWarningRef.current =
+            boot.hotkey.error ??
+            `${boot.hotkey.shortcut} is already in use by another app. Close that app, then restart Lumen.`;
         }
 
         // Covers a fast shortcut press during startup, before listeners existed.
@@ -889,7 +1112,15 @@ export default function App() {
       disposed = true;
       cleanup?.();
     };
-  }, [tauri, handleOpened, requestClose]);
+  }, [
+    tauri,
+    handleOpened,
+    requestClose,
+    handleOpenClipboard,
+    openSettings,
+    applyOverview,
+    showUpdateToast,
+  ]);
 
   // Refresh visible results when a background scan or reconcile completes.
   useEffect(() => {
@@ -978,6 +1209,7 @@ export default function App() {
       !settingsOpen &&
       !clipboardOpen &&
       !dialog &&
+      !commandDialog &&
       !menu &&
       !actionBusy &&
       selected !== null,
@@ -990,7 +1222,13 @@ export default function App() {
   });
 
   useKeyboardNavigation({
-    active: visible && !settingsOpen && !clipboardOpen && !dialog && !menu,
+    active:
+      visible &&
+      !settingsOpen &&
+      !clipboardOpen &&
+      !dialog &&
+      !commandDialog &&
+      !menu,
     itemCount: response.flat.length,
     selectedIndex: activeIndex,
     inputRef,
@@ -1024,13 +1262,28 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
+  const handleCycleTheme = useCallback(() => {
+    const next: ThemePreference =
+      preference === "system" ? "light" : preference === "light" ? "dark" : "system";
+    cycleTheme();
+    if (!isTauriRuntime()) {
+      return;
+    }
+    lumenApi
+      .appSettingsUpdateGeneral({ theme: next })
+      .then((overview) => {
+        generalRef.current = overview.general;
+      })
+      .catch((error) => console.error("Lumen: theme persist failed", error));
+  }, [cycleTheme, preference]);
+
   const themeKey = (value: ThemePreference) =>
     value === "system" ? "theme.system" : value === "light" ? "theme.light" : "theme.dark";
   const nextPreference: ThemePreference =
     preference === "system" ? "light" : preference === "light" ? "dark" : "system";
 
   const webNotice = (() => {
-    if (!tauri || !webState.eligible) {
+    if (!tauri || !webState.eligible || extensionResults.length > 0) {
       return null;
     }
     if (webState.loading && !webState.response) {
@@ -1131,7 +1384,7 @@ export default function App() {
                 themePreference={preference}
                 themeLabel={t(themeKey(preference))}
                 nextThemeLabel={t(themeKey(nextPreference))}
-                onCycleTheme={cycleTheme}
+                onCycleTheme={handleCycleTheme}
                 loading={loading}
                 settingsOpen={settingsOpen}
                 onToggleSettings={toggleSettings}
@@ -1156,6 +1409,8 @@ export default function App() {
                         onClose={closeSettings}
                         onToast={showToast}
                         onDataChanged={() => setRefreshKey((key) => key + 1)}
+                        onOverviewUpdated={applyOverview}
+                        checkUpdatesSignal={checkUpdatesSignal}
                       />
                     </motion.div>
                   ) : clipboardOpen ? (
@@ -1308,6 +1563,22 @@ export default function App() {
                   </motion.div>
                 )}
               </AnimatePresence>
+
+              {commandDialog && (
+                <CommandConfirmDialog
+                  result={commandDialog.result}
+                  busy={commandBusy}
+                  error={commandError}
+                  onRun={() => void handleConfirmCommand()}
+                  onCancel={() => {
+                    setCommandDialog(null);
+                    setCommandError(null);
+                    window.requestAnimationFrame(() => {
+                      inputRef.current?.focus({ preventScroll: true });
+                    });
+                  }}
+                />
+              )}
 
               {dialog && (
                 <ActionDialog

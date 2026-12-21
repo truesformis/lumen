@@ -41,6 +41,7 @@ fn success(original: &str, value: f64) -> SmartResult {
         provider: None,
         rate_date: None,
         last_success_at: None,
+        command: None,
     }
 }
 
@@ -58,6 +59,7 @@ fn error(original: &str, detail: &str) -> SmartResult {
         provider: None,
         rate_date: None,
         last_success_at: None,
+        command: None,
     }
 }
 

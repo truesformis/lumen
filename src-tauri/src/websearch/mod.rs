@@ -27,7 +27,10 @@ const MIN_REQUEST_INTERVAL: Duration = Duration::from_millis(650);
 const KEY_ENABLED: &str = "web.enabled";
 const KEY_PROVIDER: &str = "web.provider";
 const KEY_LANGUAGE: &str = "web.language";
-const KEY_API_KEY: &str = "web.brave_api_key";
+/// Older builds stored the Brave key as plain text. It is migrated to DPAPI at
+/// startup and on first read; the legacy key is deleted after migration.
+const KEY_API_KEY_LEGACY: &str = "web.brave_api_key";
+const KEY_API_KEY_PROTECTED: &str = "web.brave_api_key_protected";
 
 pub const PROVIDER_WIKIPEDIA: &str = "wikipedia";
 pub const PROVIDER_BRAVE: &str = "brave";
@@ -91,7 +94,38 @@ pub struct WebSettings {
     /// True when a Brave Search API key is stored. The key is never sent back
     /// to the interface and never written to source control.
     pub has_api_key: bool,
+    /// Number of cached web queries stored locally.
+    pub cached_queries: i64,
     pub providers: Vec<WebProviderInfo>,
+}
+
+/// Migrate a legacy plain-text Brave key to Windows DPAPI protection.
+/// Returns true when a key was migrated. A migration failure keeps the old
+/// value so the user does not lose the key.
+pub fn migrate_legacy_api_key(conn: &Connection) -> bool {
+    let Some(legacy) = settings::get(conn, KEY_API_KEY_LEGACY) else {
+        return false;
+    };
+    let trimmed = legacy.trim();
+    if trimmed.is_empty() {
+        let _ = settings::delete(conn, KEY_API_KEY_LEGACY);
+        return false;
+    }
+    match system::secret::protect(trimmed) {
+        Ok(protected) => {
+            if settings::set(conn, KEY_API_KEY_PROTECTED, &protected).is_ok() {
+                let _ = settings::delete(conn, KEY_API_KEY_LEGACY);
+                crate::elog!("lumen: Brave API key migrated to Windows DPAPI protection");
+                true
+            } else {
+                false
+            }
+        }
+        Err(error) => {
+            crate::elog!("lumen: could not protect the Brave API key: {error}");
+            false
+        }
+    }
 }
 
 pub fn load_settings(conn: &Connection) -> WebSettings {
@@ -101,14 +135,18 @@ pub fn load_settings(conn: &Connection) -> WebSettings {
     let language = settings::get(conn, KEY_LANGUAGE)
         .filter(|l| l == "auto" || Lang::from_code(l).is_some())
         .unwrap_or_else(|| "auto".to_string());
-    let has_api_key = settings::get(conn, KEY_API_KEY)
+    let has_api_key = settings::get(conn, KEY_API_KEY_PROTECTED)
         .map(|key| !key.trim().is_empty())
-        .unwrap_or(false);
+        .unwrap_or(false)
+        || settings::get(conn, KEY_API_KEY_LEGACY)
+            .map(|key| !key.trim().is_empty())
+            .unwrap_or(false);
     WebSettings {
         enabled: settings::get_bool(conn, KEY_ENABLED, true),
         provider,
         language,
         has_api_key,
+        cached_queries: cached_query_count(conn),
         providers: providers(),
     }
 }
@@ -132,21 +170,48 @@ pub fn save_settings(
     Ok(())
 }
 
-/// Store or remove the Brave Search API key in the local settings table.
+/// Store or remove the Brave Search API key. New keys are encrypted with
+/// Windows DPAPI (current-user scope); the plaintext key is never stored.
 pub fn set_api_key(conn: &Connection, api_key: Option<&str>) -> Result<(), String> {
     match api_key.map(|key| key.trim()) {
         Some(key) if !key.is_empty() => {
             if key.len() > 512 || key.chars().any(|c| c.is_control()) {
                 return Err("The API key is not valid.".into());
             }
-            settings::set(conn, KEY_API_KEY, key)
+            let protected = system::secret::protect(key)?;
+            settings::set(conn, KEY_API_KEY_PROTECTED, &protected)?;
+            // Remove any old plaintext copy only after the protected key is saved.
+            let _ = settings::delete(conn, KEY_API_KEY_LEGACY);
+            Ok(())
         }
-        _ => settings::delete(conn, KEY_API_KEY),
+        _ => {
+            settings::delete(conn, KEY_API_KEY_PROTECTED)?;
+            settings::delete(conn, KEY_API_KEY_LEGACY)
+        }
     }
 }
 
 fn api_key(conn: &Connection) -> String {
-    settings::get(conn, KEY_API_KEY).unwrap_or_default()
+    if let Some(protected) = settings::get(conn, KEY_API_KEY_PROTECTED) {
+        if !protected.trim().is_empty() {
+            match system::secret::unprotect(&protected) {
+                Ok(plain) => return plain,
+                Err(error) => {
+                    crate::elog!("lumen: could not unlock the Brave API key: {error}");
+                    return String::new();
+                }
+            }
+        }
+    }
+    // Legacy plain-text key (migrated lazily if DPAPI becomes available).
+    settings::get(conn, KEY_API_KEY_LEGACY).unwrap_or_default()
+}
+
+/// Delete every cached web search result and return how many rows were removed.
+pub fn clear_cache(conn: &Connection) -> Result<i64, String> {
+    conn.execute("DELETE FROM web_search_cache", [])
+        .map(|count| count as i64)
+        .map_err(|error| format!("Could not clear the web search cache: {error}"))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -685,8 +750,7 @@ pub fn search(db: &Database, shared: &WebShared, query: &str) -> WebSearchRespon
     }
 }
 
-/// Number of cached queries (used by tests and diagnostics).
-#[allow(dead_code)]
+/// Number of cached queries.
 pub fn cached_query_count(conn: &Connection) -> i64 {
     conn.query_row("SELECT COUNT(*) FROM web_search_cache", [], |row| row.get(0))
         .unwrap_or(0)
@@ -820,13 +884,43 @@ mod tests {
         assert!(saved.has_api_key);
         let serialized = serde_json::to_string(&saved).unwrap();
         assert!(!serialized.contains("secret-key-value"));
-        let raw_key = settings::get(&conn, KEY_API_KEY).unwrap();
-        assert_eq!(raw_key, "secret-key-value");
+        let protected = settings::get(&conn, KEY_API_KEY_PROTECTED).unwrap();
+        assert!(protected.starts_with("dpapi:"));
+        assert!(!protected.contains("secret-key-value"));
+        assert!(settings::get(&conn, KEY_API_KEY_LEGACY).is_none());
+        assert_eq!(api_key(&conn), "secret-key-value");
 
         assert!(save_settings(&conn, true, "unknown", "auto").is_err());
         assert!(save_settings(&conn, true, "brave", "fr").is_err());
         set_api_key(&conn, None).unwrap();
         assert!(!load_settings(&conn).has_api_key);
+        assert!(settings::get(&conn, KEY_API_KEY_PROTECTED).is_none());
+    }
+
+    #[test]
+    fn migrates_legacy_plaintext_key_to_dpapi() {
+        let conn = memory_db();
+        settings::set(&conn, KEY_API_KEY_LEGACY, "legacy-plain-key").unwrap();
+        assert!(load_settings(&conn).has_api_key);
+        assert!(migrate_legacy_api_key(&conn));
+        assert!(settings::get(&conn, KEY_API_KEY_LEGACY).is_none());
+        let protected = settings::get(&conn, KEY_API_KEY_PROTECTED).unwrap();
+        assert!(protected.starts_with("dpapi:"));
+        assert!(!protected.contains("legacy-plain-key"));
+        assert_eq!(api_key(&conn), "legacy-plain-key");
+        // Second migration is a no-op.
+        assert!(!migrate_legacy_api_key(&conn));
+    }
+
+    #[test]
+    fn clears_cached_queries() {
+        let conn = memory_db();
+        let key = cache_key("wikipedia", Lang::En, "cache me");
+        save_cache(&conn, &key, "wikipedia", Lang::En, "cache me", &[], 1_000);
+        assert_eq!(cached_query_count(&conn), 1);
+        assert_eq!(load_settings(&conn).cached_queries, 1);
+        assert_eq!(clear_cache(&conn).unwrap(), 1);
+        assert_eq!(cached_query_count(&conn), 0);
     }
 
     #[test]

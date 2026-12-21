@@ -467,7 +467,7 @@ pub fn rename_indexed(
         repository::rename_file_path(&conn, &old_stored, &new_display_text)
     };
     if let Err(error) = db_result {
-        eprintln!("lumen: rename index update failed: {error}");
+        crate::elog!("lumen: rename index update failed: {error}");
     }
     sync_paths(db, manager, &[old_display.clone(), new_display.clone()]);
     Ok(OpOutcome {

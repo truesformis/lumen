@@ -241,7 +241,7 @@ impl Worker {
             if !self.roots_map.contains_key(&root.id) {
                 if let Some(w) = watcher.as_mut() {
                     if let Err(error) = w.watch(Path::new(&root.path), notify::RecursiveMode::Recursive) {
-                        eprintln!("lumen: watcher could not watch {}: {error}", root.path);
+                        crate::elog!("lumen: watcher could not watch {}: {error}", root.path);
                     }
                 }
             }
@@ -270,7 +270,7 @@ impl Worker {
         let mut watcher: Option<RecommendedWatcher> = match watcher_result {
             Ok(w) => Some(w),
             Err(error) => {
-                eprintln!("lumen: filesystem watcher unavailable: {error}");
+                crate::elog!("lumen: filesystem watcher unavailable: {error}");
                 None
             }
         };
@@ -376,7 +376,7 @@ impl Worker {
                 let started = Instant::now();
                 match applications::refresh_apps(&self.db) {
                     Ok(report) => {
-                        eprintln!(
+                        crate::elog!(
                             "lumen: application catalog refreshed: {} apps ({} added, {} updated, {} removed, {} icons pending) in {} ms",
                             report.total,
                             report.inserted,
@@ -395,7 +395,7 @@ impl Worker {
                         let _ = self.app.emit(applications::EVENT_APPS_UPDATED, ());
                     }
                     Err(error) => {
-                        eprintln!("lumen: app discovery failed: {error}");
+                        crate::elog!("lumen: app discovery failed: {error}");
                     }
                 }
             }
@@ -478,13 +478,13 @@ impl Worker {
             let root_path = PathBuf::from(&root.path);
             match file_indexer::reconcile_root(&self.db, root.id, &root_path, &exclusions, &self.cancel) {
                 Ok((changed, deleted, renamed, total)) => {
-                    eprintln!(
+                    crate::elog!(
                         "lumen: indexed {}: {total} entries ({changed} changed, {deleted} removed, {renamed} renamed)",
                         root.label
                     );
                 }
                 Err(error) => {
-                    eprintln!("lumen: index error for {}: {error}", root.label);
+                    crate::elog!("lumen: index error for {}: {error}", root.label);
                     self.status.lock().unwrap().error = Some(error);
                 }
             }

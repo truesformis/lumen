@@ -1,36 +1,78 @@
 mod clipboard;
 mod commands;
 mod database;
+mod extensions;
 mod fileops;
 mod hotkeys;
 mod indexing;
+mod logging;
+mod preferences;
 mod quicklook;
 mod search;
 mod smart;
+mod syscmd;
 mod system;
+mod tray;
+mod updater;
 mod websearch;
 mod window;
 
 use std::sync::Arc;
 
-use tauri::Manager;
+use tauri::{AppHandle, Manager};
+use tauri_plugin_global_shortcut::GlobalShortcutExt;
+
+/// Print a diagnostic line and append it to the local log file opened by
+/// `logging::init`. Used instead of `eprintln!` so Settings → System → Open
+/// logs shows useful startup and background information.
+#[macro_export]
+macro_rules! elog {
+    ($($arg:tt)*) => {{
+        let message = format!($($arg)*);
+        eprintln!("{message}");
+        $crate::logging::append(&message);
+    }};
+}
+
+/// Stop background monitoring before the process exits (tray → Exit, close
+/// behaviour "quit", or the app menu).
+pub fn shutdown_background(app: &AppHandle) {
+    if let Some(shared) = app.try_state::<Arc<clipboard::ClipboardShared>>() {
+        shared.stop();
+    }
+    let _ = app.global_shortcut().unregister_all();
+    logging::append("Lumen exiting");
+}
+
+/// Exit cleanly, releasing the clipboard monitor and global shortcuts.
+pub fn exit_app(app: &AppHandle) {
+    shutdown_background(app);
+    app.exit(0);
+}
 
 pub fn run() {
     tauri::Builder::default()
-        // On Windows, Tao's raw-input registration otherwise prevents our
-        // low-level keyboard hook from receiving keys while Lumen's own
-        // WebView2 window has focus (tauri-apps/wry#1761). Lumen does not use
-        // Tauri device events, so releasing that registration is safe and lets
-        // Alt+Space toggle the window closed again while Lumen is focused.
+        // On Windows, Tao's raw-input registration could steal keys from the
+        // global-shortcut handler while Lumen's WebView2 window has focus.
+        // Lumen does not use Tauri device events, so releasing that
+        // registration is safe and lets the shortcut toggle the window closed
+        // again while Lumen is focused.
         .device_event_filter(tauri::DeviceEventFilter::Always)
         // The single-instance plugin must be registered first. A second launch
         // wakes the existing instance instead of creating a second hotkey owner.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            // A background autostart task that finds Lumen already running
+            // must not pop the window open.
+            if args.iter().any(|arg| arg == "--autostart") {
+                return;
+            }
             window::show(app);
         }))
         .plugin(hotkeys::plugin())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(window::AppState::default())
         .manage(hotkeys::HotkeyState::default())
+        .manage(updater::UpdateState::default())
         .manage(Arc::new(quicklook::QuickLookService::new()))
         .manage(Arc::new(smart::currency::CurrencyShared::new()))
         .manage(Arc::new(websearch::WebShared::new()))
@@ -92,18 +134,43 @@ pub fn run() {
             commands::websearch::web_set_api_key,
             commands::websearch::web_clear_api_key,
             commands::websearch::web_search,
+            commands::websearch::web_clear_cache,
+            commands::settings::app_settings_get,
+            commands::settings::shortcut_recorder_set,
+            commands::settings::app_settings_update_general,
+            commands::settings::app_settings_update_search,
+            commands::settings::app_settings_reset,
+            commands::settings::app_open_logs,
+            commands::settings::app_exit,
+            commands::settings::app_version,
+            commands::syscmd::system_command_execute,
+            commands::extensions::extensions_list,
+            commands::extensions::extensions_set_enabled,
+            commands::extensions::extensions_reload,
+            commands::extensions::extensions_open_folder,
+            commands::extensions::extensions_search,
+            commands::extensions::extension_command_execute,
+            commands::updater::update_status,
+            commands::updater::update_check,
+            commands::updater::update_download_and_install,
+            commands::updater::update_postpone,
         ])
         .setup(|app| {
             let window = app
                 .get_webview_window("main")
                 .expect("Lumen main window must exist");
 
+            #[cfg(target_os = "windows")]
+            crate::system::init_shortcut_capture(app.handle().clone());
             if let Err(error) = window::prepare(&window) {
-                eprintln!("lumen: failed to prepare window: {error}");
+                crate::elog!("lumen: failed to prepare window: {error}");
             }
 
             // Local data stays in the per-user application data directory.
             let data_dir = app.path().app_data_dir()?;
+            logging::init(data_dir.join("logs"));
+            crate::elog!("lumen: starting Lumen {}", env!("CARGO_PKG_VERSION"));
+
             let db_path = data_dir.join("lumen.db");
             let db = Arc::new(
                 database::Database::open(&db_path)
@@ -113,10 +180,50 @@ pub fn run() {
                 let conn = db.writer();
                 database::repository::seed_default_roots(&conn)
                     .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+                // Encrypt any legacy plain-text Brave key with Windows DPAPI.
+                websearch::migrate_legacy_api_key(&conn);
             }
+
+            // Extension registry: installs the bundled example on first run.
+            let extensions_state = extensions::ExtensionsState::init(&data_dir, &db);
+            app.manage(extensions_state);
+
             let manager = indexing::IndexManager::start(app.handle().clone(), db.clone());
             app.manage(db.clone());
             app.manage(manager);
+
+            // System tray icon with localization from the saved language.
+            let language = {
+                let conn = db.reader();
+                preferences::load_general(&conn).language
+            };
+            if let Err(error) = tray::install(app.handle(), &language) {
+                crate::elog!("lumen: tray icon could not be created: {error}");
+            }
+
+            // Register the configured global shortcuts. On failure, fall back
+            // to Alt+Space so Lumen stays reachable, and keep the error for
+            // the interface (the configured shortcut is not overwritten).
+            let hotkey_config = {
+                let conn = db.reader();
+                preferences::hotkey_config(&conn)
+            };
+            if let Err(error) = hotkeys::apply(app.handle(), &hotkey_config) {
+                crate::elog!("lumen: configured global shortcut failed: {error}");
+                let defaults = hotkeys::HotkeyConfig::default();
+                if hotkey_config != defaults {
+                    if let Err(default_error) = hotkeys::apply(app.handle(), &defaults) {
+                        crate::elog!("lumen: default global shortcut failed: {default_error}");
+                        hotkeys::set_error(app.handle(), default_error);
+                        window::show(app.handle());
+                    } else {
+                        hotkeys::set_error(app.handle(), error);
+                    }
+                } else {
+                    hotkeys::set_error(app.handle(), error);
+                    window::show(app.handle());
+                }
+            }
 
             // Clipboard History monitor (local only, respects settings).
             let clipboard_shared = clipboard::start_monitor(app.handle().clone(), db.clone());
@@ -134,11 +241,17 @@ pub fn run() {
                 false,
             );
 
-            if let Err(error) = hotkeys::activate(app.handle()) {
-                // Keep Lumen usable even when Alt+Space cannot be captured:
-                // surface the window and let the UI explain the conflict.
-                eprintln!("lumen: failed to register global shortcut: {error}");
-                hotkeys::set_error(app.handle(), error);
+            // Quiet automatic update check a few seconds after startup. Does
+            // nothing until a signing key and endpoint are configured.
+            updater::schedule_auto_check(app.handle().clone(), db.clone());
+
+            // Open on launch unless the user chose to start minimized or this
+            // launch came from the Windows startup entry.
+            let general = {
+                let conn = db.reader();
+                preferences::load_general(&conn)
+            };
+            if !general.start_minimized && !preferences::launched_by_autostart() {
                 window::show(app.handle());
             }
 

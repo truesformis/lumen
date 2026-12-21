@@ -323,6 +323,7 @@ fn error(original: &str, detail: &str) -> SmartResult {
         provider: None,
         rate_date: None,
         last_success_at: None,
+        command: None,
     }
 }
 
@@ -348,6 +349,7 @@ pub fn make_result(original: &str, amount: f64, from: &'static Unit, to: &'stati
                 provider: None,
                 rate_date: None,
                 last_success_at: None,
+                command: None,
             }
         }
         Err(message) => error(original, &message),

@@ -1,55 +1,95 @@
 //! Global shortcut handling.
 //!
-//! Alt+Space is activated through two paths:
-//!
-//! 1. A low-level Windows keyboard hook intercepts the combination before
-//!    another app's hook can consume it. This keeps Lumen responsive when a
-//!    launcher such as Raycast is already running and listening for Alt+Space.
-//! 2. The standard OS registration (through the global-shortcut plugin) is
-//!    kept as a second path and as the extension point for a future settings
-//!    UI. If another app already owns the combination at the OS level, the
-//!    hook alone is enough and no conflict is reported.
-//!
-//! The default accelerator lives in one place. A future configurable shortcut
-//! must update both the accelerator string and the hook's key match.
+//! Shortcuts are registered through Tauri's global-shortcut plugin
+//! (`RegisterHotKey` on Windows). The main shortcut toggles Lumen, an optional
+//! shortcut opens Clipboard History and an optional second shortcut toggles
+//! visibility. Registration is all-or-nothing: when a new shortcut conflicts
+//! with another application, the previous shortcuts are restored and a clear
+//! error is returned so the settings UI can explain the conflict.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 use crate::window;
 
-/// Default accelerator. Kept as an accelerator string so it can become a user
-/// preference without changing the registration flow.
+/// Default accelerator for opening and closing Lumen.
 pub const DEFAULT_SHORTCUT: &str = "Alt+Space";
 
-/// Minimum time between two toggle events. Protects against key auto-repeat
-/// and against the hook and OS registration both firing for one press.
+/// Minimum time between two toggle events. Protects against key auto-repeat.
 const TOGGLE_DEBOUNCE: Duration = Duration::from_millis(220);
 
-#[derive(Default)]
-pub struct HotkeyState {
-    registered: AtomicBool,
-    last_trigger: Mutex<Option<Instant>>,
-    error: Mutex<Option<String>>,
-    shortcut: Mutex<Option<String>>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Main,
+    Clipboard,
+    ToggleExtra,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct HotkeyConfig {
+    pub shortcut: String,
+    pub clipboard_shortcut: String,
+    pub toggle_shortcut: String,
+}
+
+impl Default for HotkeyConfig {
+    fn default() -> Self {
+        Self {
+            shortcut: DEFAULT_SHORTCUT.to_string(),
+            clipboard_shortcut: String::new(),
+            toggle_shortcut: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HotkeyStatus {
     pub registered: bool,
     pub shortcut: String,
     pub error: Option<String>,
+    pub clipboard_registered: bool,
+    pub clipboard_shortcut: String,
+    pub clipboard_error: Option<String>,
+    pub toggle_registered: bool,
+    pub toggle_shortcut: String,
+    pub toggle_error: Option<String>,
 }
 
-/// Toggle Lumen at most once per debounce window.
-fn trigger_toggle(app: &AppHandle) {
+impl Default for HotkeyStatus {
+    fn default() -> Self {
+        Self {
+            registered: false,
+            shortcut: DEFAULT_SHORTCUT.to_string(),
+            error: None,
+            clipboard_registered: false,
+            clipboard_shortcut: String::new(),
+            clipboard_error: None,
+            toggle_registered: false,
+            toggle_shortcut: String::new(),
+            toggle_error: None,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct HotkeyState {
+    active: Mutex<Vec<(Shortcut, Role)>>,
+    status: Mutex<Option<HotkeyStatus>>,
+    last_trigger: Mutex<Option<Instant>>,
+}
+
+fn trigger_toggle(app: &AppHandle, role: Role) {
     let state = app.state::<HotkeyState>();
+    if role == Role::Clipboard {
+        window::show_clipboard(app);
+        return;
+    }
     let mut last_trigger = state.last_trigger.lock().unwrap_or_else(|e| e.into_inner());
     let now = Instant::now();
     if let Some(previous) = *last_trigger {
@@ -59,211 +99,317 @@ fn trigger_toggle(app: &AppHandle) {
     }
     *last_trigger = Some(now);
     drop(last_trigger);
-
-    // Toggle immediately when hidden. When visible, ask the frontend to play
-    // its short closing animation before hiding the window.
     window::toggle(app);
 }
 
-/// Build the global-shortcut plugin with Lumen's toggle handler.
+/// Build the global-shortcut plugin with Lumen's handler.
 pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     tauri_plugin_global_shortcut::Builder::new()
-        .with_handler(|app, _shortcut, event| {
-            if event.state() == ShortcutState::Pressed {
-                trigger_toggle(app);
+        .with_handler(|app, shortcut, event| {
+            if event.state() != ShortcutState::Pressed {
+                return;
+            }
+            let role = {
+                let state = app.state::<HotkeyState>();
+                let active = state.active.lock().unwrap_or_else(|e| e.into_inner());
+                active
+                    .iter()
+                    .find(|(registered, _)| registered == shortcut)
+                    .map(|(_, role)| *role)
+            };
+            if let Some(role) = role {
+                trigger_toggle(app, role);
             }
         })
         .build()
 }
 
-fn register(app: &AppHandle, accelerator: &str) -> Result<(), String> {
-    let shortcut: Shortcut = accelerator
-        .parse()
-        .map_err(|error| format!("invalid accelerator “{accelerator}”: {error}"))?;
-
-    app.global_shortcut()
-        .register(shortcut)
-        .map_err(|error| error.to_string())
+/// Tokens that belong to the Windows key. The Windows key is reserved for
+/// system shortcuts (Win+L, Win+D, ...) and must not be captured globally.
+fn windows_key_tokens() -> &'static [&'static str] {
+    &["super", "win", "windows", "meta", "cmd", "command"]
 }
 
-/// Activate Lumen's default global shortcut.
-///
-/// Succeeds when either the low-level hook or the standard OS registration is
-/// active, because both deliver Alt+Space to Lumen. Fails only when neither
-/// path could be installed, so the UI can explain the conflict.
-pub fn activate(app: &AppHandle) -> Result<(), String> {
-    let hook_result = hook::install(app);
-    let register_result = register(app, DEFAULT_SHORTCUT);
+fn is_modifier(token: &str) -> bool {
+    matches!(
+        token,
+        "ctrl" | "control" | "alt" | "shift" | "super" | "win" | "windows" | "meta" | "cmd"
+            | "command" | "commandorcontrol" | "cmdorctrl"
+    )
+}
 
-    match (&hook_result, &register_result) {
-        (Err(hook_error), Err(register_error)) => Err(format!(
-            "keyboard hook: {hook_error}; OS registration: {register_error}"
-        )),
-        (hook, register) => {
-            if let Err(error) = hook {
-                eprintln!(
-                    "lumen: low-level hotkey hook unavailable ({error}); using OS registration"
-                );
-            }
-            if let Err(error) = register {
-                eprintln!(
-                    "lumen: OS hotkey registration unavailable ({error}); using keyboard hook"
-                );
-            }
+fn reserved_reason(accelerator: &str) -> Option<String> {
+    let tokens: Vec<String> = accelerator
+        .split('+')
+        .map(|part| part.trim().to_lowercase())
+        .filter(|part| !part.is_empty())
+        .collect();
+    if tokens.is_empty() {
+        return Some("Enter a shortcut.".into());
+    }
+    if tokens.iter().any(|t| windows_key_tokens().contains(&t.as_str())) {
+        return Some(
+            "Shortcuts that use the Windows key are reserved by Windows. Choose another combination."
+                .into(),
+        );
+    }
+    let has_all = |parts: &[&str]| parts.iter().all(|part| tokens.iter().any(|t| t == part));
+    let reserved = has_all(&["alt", "tab"])
+        || has_all(&["alt", "esc"])
+        || has_all(&["alt", "f4"])
+        || has_all(&["ctrl", "esc"])
+        || has_all(&["ctrl", "shift", "esc"])
+        || has_all(&["ctrl", "alt", "delete"])
+        || has_all(&["ctrl", "alt", "del"]);
+    if reserved {
+        return Some("This shortcut is reserved by Windows. Choose another combination.".into());
+    }
+    let modifiers = tokens.iter().filter(|t| is_modifier(t)).count();
+    let keys = tokens.iter().filter(|t| !is_modifier(t)).count();
+    if keys == 0 || modifiers == 0 {
+        return Some(
+            "The shortcut needs at least one modifier key (Ctrl, Alt or Shift) and one other key."
+                .into(),
+        );
+    }
+    None
+}
 
-            let state = app.state::<HotkeyState>();
-            *state.shortcut.lock().unwrap_or_else(|e| e.into_inner()) =
-                Some(DEFAULT_SHORTCUT.to_string());
-            state.registered.store(true, Ordering::SeqCst);
-            Ok(())
+/// Parse and validate a user-supplied accelerator string.
+pub fn validate_accelerator(accelerator: &str) -> Result<Shortcut, String> {
+    let trimmed = accelerator.trim();
+    if trimmed.is_empty() {
+        return Err("Enter a shortcut.".into());
+    }
+    if trimmed.len() > 64 {
+        return Err("The shortcut is too long.".into());
+    }
+    if let Some(reason) = reserved_reason(trimmed) {
+        return Err(reason);
+    }
+    let parsed: Shortcut = trimmed
+        .parse()
+        .map_err(|_| format!("“{trimmed}” is not a valid shortcut."))?;
+    Ok(parsed)
+}
+
+fn describe_register_error(accelerator: &str, error: &str) -> String {
+    format!(
+        "“{accelerator}” is already in use by another application or Windows and could not be registered ({error}). The previous shortcut is still active."
+    )
+}
+
+fn unregister_all(app: &AppHandle) {
+    let _ = app.global_shortcut().unregister_all();
+    let state = app.state::<HotkeyState>();
+    state
+        .active
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+}
+
+fn register_role(
+    app: &AppHandle,
+    shortcut: Shortcut,
+    accelerator: &str,
+    role: Role,
+    entries: &mut Vec<(Shortcut, Role)>,
+) -> Result<(), String> {
+    app.global_shortcut()
+        .register(shortcut)
+        .map_err(|error| describe_register_error(accelerator, &error.to_string()))?;
+    entries.push((shortcut, role));
+    Ok(())
+}
+
+fn register_entries(app: &AppHandle, entries: &[(Shortcut, Role)]) {
+    let state = app.state::<HotkeyState>();
+    let mut active = state.active.lock().unwrap_or_else(|e| e.into_inner());
+    active.clear();
+    for (shortcut, role) in entries {
+        if app.global_shortcut().register(*shortcut).is_ok() {
+            active.push((*shortcut, *role));
         }
     }
 }
 
-pub fn set_error(app: &AppHandle, error: String) {
-    *app.state::<HotkeyState>()
-        .error
+fn store_status(app: &AppHandle, status: HotkeyStatus) {
+    let state = app.state::<HotkeyState>();
+    *state.status.lock().unwrap_or_else(|e| e.into_inner()) = Some(status);
+}
+
+/// Register the configured shortcuts. Old registrations are released first;
+/// when any new registration fails, the previous shortcuts are restored and an
+/// error is returned. Nothing is persisted here.
+pub fn apply(app: &AppHandle, config: &HotkeyConfig) -> Result<HotkeyStatus, String> {
+    let main = config.shortcut.trim();
+    let clipboard = config.clipboard_shortcut.trim();
+    let toggle = config.toggle_shortcut.trim();
+
+    let main_shortcut = validate_accelerator(main)?;
+    let clipboard_shortcut = if clipboard.is_empty() {
+        None
+    } else {
+        Some(validate_accelerator(clipboard)?)
+    };
+    let toggle_shortcut = if toggle.is_empty() {
+        None
+    } else {
+        Some(validate_accelerator(toggle)?)
+    };
+
+    // Reject duplicates before touching the OS registrations.
+    let mut seen: Vec<Shortcut> = vec![main_shortcut];
+    for (label, candidate) in [
+        ("Clipboard History shortcut", clipboard_shortcut),
+        ("second toggle shortcut", toggle_shortcut),
+    ] {
+        if let Some(shortcut) = candidate {
+            if seen.contains(&shortcut) {
+                return Err(format!(
+                    "The {label} uses the same keys as another Lumen shortcut. Choose a different combination."
+                ));
+            }
+            seen.push(shortcut);
+        }
+    }
+
+    let state = app.state::<HotkeyState>();
+    let previous: Vec<(Shortcut, Role)> = state
+        .active
         .lock()
-        .unwrap_or_else(|e| e.into_inner()) = Some(error);
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+
+    unregister_all(app);
+
+    let mut entries: Vec<(Shortcut, Role)> = Vec::new();
+    let mut failure: Option<String> = None;
+
+    if let Err(error) = register_role(app, main_shortcut, main, Role::Main, &mut entries) {
+        failure = Some(error);
+    }
+    if failure.is_none() {
+        if let Some(shortcut) = clipboard_shortcut {
+            if let Err(error) =
+                register_role(app, shortcut, clipboard, Role::Clipboard, &mut entries)
+            {
+                failure = Some(error.replace(
+                    "The previous shortcut is still active.",
+                    "The previous shortcuts are still active.",
+                ));
+            }
+        }
+    }
+    if failure.is_none() {
+        if let Some(shortcut) = toggle_shortcut {
+            if let Err(error) =
+                register_role(app, shortcut, toggle, Role::ToggleExtra, &mut entries)
+            {
+                failure = Some(error.replace(
+                    "The previous shortcut is still active.",
+                    "The previous shortcuts are still active.",
+                ));
+            }
+        }
+    }
+
+    if let Some(error) = failure {
+        unregister_all(app);
+        register_entries(app, &previous);
+        let mut status = status(app);
+        status.error = Some(error.clone());
+        store_status(app, status);
+        return Err(error);
+    }
+
+    {
+        let mut active = state.active.lock().unwrap_or_else(|e| e.into_inner());
+        *active = entries;
+    }
+
+    let status = HotkeyStatus {
+        registered: true,
+        shortcut: main.to_string(),
+        error: None,
+        clipboard_registered: clipboard_shortcut.is_some(),
+        clipboard_shortcut: clipboard.to_string(),
+        clipboard_error: None,
+        toggle_registered: toggle_shortcut.is_some(),
+        toggle_shortcut: toggle.to_string(),
+        toggle_error: None,
+    };
+    store_status(app, status.clone());
+    Ok(status)
+}
+
+/// Record an error without changing the registered shortcuts.
+pub fn set_error(app: &AppHandle, error: String) {
+    let mut status = status(app);
+    status.error = Some(error);
+    store_status(app, status);
 }
 
 pub fn status(app: &AppHandle) -> HotkeyStatus {
     let state = app.state::<HotkeyState>();
-    let registered = state.registered.load(Ordering::SeqCst);
-    let shortcut = state
-        .shortcut
+    let current = state
+        .status
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .clone()
-        .unwrap_or_else(|| DEFAULT_SHORTCUT.to_string());
-    let error = state.error.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    HotkeyStatus {
-        registered,
-        shortcut,
-        error,
-    }
+        .clone();
+    current.unwrap_or_default()
 }
 
-#[cfg(target_os = "windows")]
-mod hook {
-    use super::*;
-    use std::sync::mpsc;
-    use std::sync::OnceLock;
-
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, DispatchMessageW, GetMessageW, SetWindowsHookExW, TranslateMessage,
-        UnhookWindowsHookEx, KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WM_KEYDOWN, WM_SYSKEYDOWN,
-    };
-
-    const VK_SPACE: u32 = 0x20;
-    const LLKHF_ALTDOWN: u32 = 0x20;
-    /// A held shortcut repeats every few dozen milliseconds after the initial
-    /// keyboard repeat delay. Ignoring presses that follow the previous one too
-    /// closely keeps one hold from toggling twice, without relying on key-up
-    /// events that can be lost when focus moves while the key is down.
-    const REPEAT_GUARD: Duration = Duration::from_millis(600);
-
-    static EVENT_SENDER: OnceLock<mpsc::Sender<()>> = OnceLock::new();
-    static LAST_INTERCEPTED: Mutex<Option<Instant>> = Mutex::new(None);
-
-    /// Low-level keyboard hook. It sees Alt+Space before apps and before other
-    /// hooks installed earlier, swallows the key-down, and signals the worker
-    /// thread. Key-up is passed on so no stale state can build up.
-    unsafe extern "system" fn keyboard_proc(code: i32, wparam: usize, lparam: isize) -> isize {
-        if code >= 0 {
-            let event = &*(lparam as *const KBDLLHOOKSTRUCT);
-            if event.vkCode == VK_SPACE {
-                let message = wparam as u32;
-                let is_key_down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
-
-                if is_key_down && (event.flags & LLKHF_ALTDOWN) != 0 {
-                    let now = Instant::now();
-                    let mut last = LAST_INTERCEPTED
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner());
-                    let should_trigger = match *last {
-                        Some(previous) => now.duration_since(previous) >= REPEAT_GUARD,
-                        None => true,
-                    };
-                    *last = Some(now);
-                    drop(last);
-
-                    if should_trigger {
-                        if let Some(sender) = EVENT_SENDER.get() {
-                            let _ = sender.send(());
-                        }
-                    }
-                    return 1;
-                }
-            }
-        }
-
-        CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam)
-    }
-
-    pub(super) fn install(app: &AppHandle) -> Result<(), String> {
-        let (event_tx, event_rx) = mpsc::channel::<()>();
-        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), String>>(1);
-
-        EVENT_SENDER
-            .set(event_tx)
-            .map_err(|_| "hotkey hook is already installed".to_string())?;
-
-        // Toggle from a worker thread so the low-level hook callback returns
-        // immediately, well inside the Windows hook timeout.
-        let app_for_worker = app.clone();
-        std::thread::Builder::new()
-            .name("lumen-hotkey-worker".into())
-            .spawn(move || {
-                while event_rx.recv().is_ok() {
-                    trigger_toggle(&app_for_worker);
-                }
-            })
-            .map_err(|error| format!("could not start hotkey worker: {error}"))?;
-
-        std::thread::Builder::new()
-            .name("lumen-hotkey-hook".into())
-            .spawn(move || {
-                let hook = unsafe {
-                    SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), std::ptr::null_mut(), 0)
-                };
-                if hook.is_null() {
-                    let _ = ready_tx.send(Err(format!(
-                        "SetWindowsHookExW failed: {}",
-                        std::io::Error::last_os_error()
-                    )));
-                    return;
-                }
-
-                let _ = ready_tx.send(Ok(()));
-
-                // Low-level hooks are dispatched through their owner's queue.
-                let mut message: MSG = unsafe { std::mem::zeroed() };
-                unsafe {
-                    loop {
-                        if GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) <= 0 {
-                            break;
-                        }
-                        TranslateMessage(&message);
-                        DispatchMessageW(&message);
-                    }
-                    UnhookWindowsHookEx(hook);
-                }
-            })
-            .map_err(|error| format!("could not start hotkey hook thread: {error}"))?;
-
-        match ready_rx.recv() {
-            Ok(result) => result,
-            Err(_) => Err("hotkey hook thread stopped before installing".into()),
-        }
-    }
+/// Show Lumen with Clipboard History open (used by the optional shortcut and
+/// by the tray menu).
+pub fn emit_open_clipboard(app: &AppHandle) {
+    window::show_clipboard(app);
 }
 
-#[cfg(not(target_os = "windows"))]
-mod hook {
+#[cfg(test)]
+mod tests {
     use super::*;
 
-    pub(super) fn install(_app: &AppHandle) -> Result<(), String> {
-        Err("the low-level keyboard hook is only available on Windows".into())
+    #[test]
+    fn accepts_common_shortcuts() {
+        assert!(validate_accelerator("Alt+Space").is_ok());
+        assert!(validate_accelerator("Ctrl+Shift+KeyK").is_ok());
+        assert!(validate_accelerator("Ctrl+Alt+Space").is_ok());
+        assert!(validate_accelerator("Ctrl+Shift+F5").is_ok());
+        assert!(validate_accelerator("Alt+Digit1").is_ok());
+    }
+
+    #[test]
+    fn rejects_reserved_shortcuts_and_bare_keys() {
+        for bad in [
+            "Super+L",
+            "Win+D",
+            "Alt+Tab",
+            "Alt+F4",
+            "Ctrl+Shift+Esc",
+            "Ctrl+Alt+Delete",
+            "Space",
+            "K",
+            "Alt",
+            "",
+            "Alt+NotAKey",
+        ] {
+            assert!(
+                validate_accelerator(bad).is_err(),
+                "{bad} should be rejected"
+            );
+        }
+        assert!(validate_accelerator("Win+L")
+            .unwrap_err()
+            .contains("Windows key"));
+    }
+
+    #[test]
+    fn default_config_uses_alt_space() {
+        let config = HotkeyConfig::default();
+        assert_eq!(config.shortcut, "Alt+Space");
+        assert!(config.clipboard_shortcut.is_empty());
+        assert!(config.toggle_shortcut.is_empty());
     }
 }

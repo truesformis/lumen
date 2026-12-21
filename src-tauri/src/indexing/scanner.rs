@@ -7,6 +7,14 @@ use std::time::Duration;
 
 use crate::database::repository::{self, strip_verbatim, FileRecord};
 
+/// File-type exclusions are stored in the same set with a `*.ext` marker, so
+/// folder-name lookups never collide with them (Windows names cannot contain
+/// `*`). `ext` is matched case-insensitively without the leading dot.
+pub fn type_excluded(ext: &str, exclusions: &HashSet<String>) -> bool {
+    let normalized = ext.trim().trim_start_matches('.').to_lowercase();
+    !normalized.is_empty() && exclusions.contains(&format!("*.{normalized}"))
+}
+
 fn root_is_excluded(path: &Path, root: &Path, exclusions: &HashSet<String>) -> bool {
     // Only inspect components below the root, so choosing a folder that lives
     // under a normally excluded name (for example a custom "build" folder)
@@ -47,7 +55,10 @@ pub fn scan_directory(
             }
             let Ok(meta) = entry.metadata() else { continue };
             if let Some(rec) = repository::record_from_path(root_id, &path, &meta) {
-                records.push(rec);
+                let skip = rec.kind != "folder" && type_excluded(&rec.ext, exclusions);
+                if !skip {
+                    records.push(rec);
+                }
             }
             if file_type.is_dir() {
                 stack.push(path);

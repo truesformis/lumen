@@ -9,12 +9,19 @@ import type {
   ClipboardCopyOutcome,
   ClipboardEntry,
   ClipboardSettings,
+  CommandArgs,
+  CommandOutcome,
   CurrencyStatus,
+  ExtensionInfo,
   FileActionOutcome,
+  GeneralPatch,
   IndexStatus,
+  SearchPatch,
   SearchResult,
+  SettingsOverview,
   SettingsSnapshot,
   SmartResultBackend,
+  UpdateStatus,
   WebSearchResponse,
   WebSettings,
 } from "../types";
@@ -183,8 +190,11 @@ export async function copyText(
   return invoke("copy_text", { text });
 }
 
-export async function smartQuery(query: string): Promise<SmartResultBackend[]> {
-  return invoke<SmartResultBackend[]>("smart_query", { query });
+export async function smartQuery(
+  query: string,
+  lang: string,
+): Promise<SmartResultBackend[]> {
+  return invoke<SmartResultBackend[]>("smart_query", { query, lang });
 }
 
 export async function currencyStatus(): Promise<CurrencyStatus> {
@@ -270,4 +280,110 @@ export async function webClearApiKey(): Promise<WebSettings> {
 
 export async function webSearch(query: string): Promise<WebSearchResponse> {
   return invoke<WebSearchResponse>("web_search", { query });
+}
+
+export async function webClearCache(): Promise<WebSettings> {
+  return invoke<WebSettings>("web_clear_cache");
+}
+
+// ---------------------------------------------------------------------------
+// Milestone 8: settings, system commands, extensions and updates
+// ---------------------------------------------------------------------------
+
+export async function appSettingsGet(): Promise<SettingsOverview> {
+  return invoke<SettingsOverview>("app_settings_get");
+}
+
+export async function appSettingsUpdateGeneral(
+  patch: GeneralPatch,
+): Promise<SettingsOverview> {
+  return invoke<SettingsOverview>("app_settings_update_general", { patch });
+}
+
+export async function appSettingsUpdateSearch(
+  patch: SearchPatch,
+): Promise<SettingsOverview> {
+  return invoke<SettingsOverview>("app_settings_update_search", { patch });
+}
+
+export async function appSettingsReset(): Promise<SettingsOverview> {
+  return invoke<SettingsOverview>("app_settings_reset");
+}
+
+export async function appOpenLogs(): Promise<void> {
+  await invoke("app_open_logs");
+}
+
+export async function appExit(): Promise<void> {
+  await invoke("app_exit");
+}
+
+export async function appVersion(): Promise<string> {
+  return invoke<string>("app_version");
+}
+
+export async function systemCommandExecute(
+  id: string,
+  args: CommandArgs,
+  confirmed: boolean,
+  lang: string,
+): Promise<CommandOutcome> {
+  return invoke<CommandOutcome>("system_command_execute", {
+    id,
+    args,
+    confirmed,
+    lang,
+  });
+}
+
+export async function extensionsList(): Promise<ExtensionInfo[]> {
+  return invoke<ExtensionInfo[]>("extensions_list");
+}
+
+export async function extensionsSetEnabled(
+  id: string,
+  enabled: boolean,
+): Promise<ExtensionInfo[]> {
+  return invoke<ExtensionInfo[]>("extensions_set_enabled", { id, enabled });
+}
+
+export async function extensionsReload(): Promise<ExtensionInfo[]> {
+  return invoke<ExtensionInfo[]>("extensions_reload");
+}
+
+export async function extensionsOpenFolder(): Promise<void> {
+  await invoke("extensions_open_folder");
+}
+
+export async function extensionsSearch(
+  query: string,
+  lang: string,
+): Promise<WebSearchResponse["results"]> {
+  return invoke<WebSearchResponse["results"]>("extensions_search", {
+    query,
+    lang,
+  });
+}
+
+export async function extensionCommandExecute(
+  id: string,
+  lang: string,
+): Promise<string> {
+  return invoke<string>("extension_command_execute", { id, lang });
+}
+
+export async function updateStatus(): Promise<UpdateStatus> {
+  return invoke<UpdateStatus>("update_status");
+}
+
+export async function updateCheck(): Promise<UpdateStatus> {
+  return invoke<UpdateStatus>("update_check");
+}
+
+export async function updateDownloadAndInstall(): Promise<UpdateStatus> {
+  return invoke<UpdateStatus>("update_download_and_install");
+}
+
+export async function updatePostpone(version: string): Promise<UpdateStatus> {
+  return invoke<UpdateStatus>("update_postpone", { version });
 }

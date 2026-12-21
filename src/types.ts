@@ -1,8 +1,29 @@
 export type ResultKind = "application" | "file" | "folder" | "web" | "smart";
 
-export type SmartCategory = "calculator" | "conversion" | "currency";
+export type SmartCategory = "calculator" | "conversion" | "currency" | "command";
 
-/** Extra information for calculator, conversion and currency results. */
+export interface CommandArgs {
+  level?: number | null;
+  target?: string | null;
+}
+
+/** Typed action carried by a system command or extension command result. */
+export interface CommandPayload {
+  id: string;
+  args: CommandArgs;
+  icon: string;
+  requiresConfirmation: boolean;
+  /** "info" (Enter copies), "normal" or "dangerous". */
+  severity: string;
+}
+
+export interface CommandOutcome {
+  ok: boolean;
+  message: string;
+  info?: string | null;
+}
+
+/** Extra information for calculator, conversion, currency and command results. */
 export interface SmartInfo {
   category: SmartCategory;
   badge: string;
@@ -13,6 +34,7 @@ export interface SmartInfo {
   provider: string | null;
   rateDate: string | null;
   lastSuccessAt: number | null;
+  command?: CommandPayload | null;
 }
 
 export type AppGlyph =
@@ -57,7 +79,13 @@ export type ResultIconSpec =
   | TileIconSpec
   | DocumentIconSpec
   | FolderIconSpec
-  | WebIconSpec;
+  | WebIconSpec
+  | CommandIconSpec;
+
+export interface CommandIconSpec {
+  type: "command";
+  icon: string;
+}
 
 export interface SearchResult {
   id: string;
@@ -114,6 +142,12 @@ export interface HotkeyStatus {
   registered: boolean;
   shortcut: string;
   error: string | null;
+  clipboardRegistered: boolean;
+  clipboardShortcut: string;
+  clipboardError: string | null;
+  toggleRegistered: boolean;
+  toggleShortcut: string;
+  toggleError: string | null;
 }
 
 export interface IndexStatus {
@@ -323,6 +357,7 @@ export interface SmartResultBackend {
   provider: string | null;
   rateDate: string | null;
   lastSuccessAt: number | null;
+  command?: CommandPayload | null;
 }
 
 export interface WebResultBackend {
@@ -362,7 +397,121 @@ export interface WebSettings {
   provider: string;
   language: string;
   hasApiKey: boolean;
+  cachedQueries: number;
   providers: WebProviderInfo[];
+}
+
+// ---------------------------------------------------------------------------
+// Milestone 8: advanced settings, system commands, extensions and updates
+// ---------------------------------------------------------------------------
+
+export interface GeneralSettings {
+  startWithWindows: boolean;
+  startWithWindowsRegistered: boolean;
+  startMinimized: boolean;
+  shortcut: string;
+  clipboardShortcut: string;
+  toggleShortcut: string;
+  theme: ThemePreference;
+  language: LocaleId;
+  closeBehavior: "hide" | "quit";
+  resetQueryOnOpen: boolean;
+}
+
+export type LocaleId = "en" | "it" | "de";
+
+export interface SearchSettings {
+  resultLimit: number;
+  excludedTypes: string[];
+  rankingUsage: boolean;
+  rankingRecency: boolean;
+  rankingFuzzy: boolean;
+}
+
+export interface SettingsOverview {
+  general: GeneralSettings;
+  search: SearchSettings;
+  hotkey: HotkeyStatus;
+}
+
+export interface GeneralPatch {
+  startWithWindows?: boolean;
+  startMinimized?: boolean;
+  shortcut?: string;
+  clipboardShortcut?: string;
+  toggleShortcut?: string;
+  theme?: ThemePreference;
+  language?: LocaleId;
+  closeBehavior?: "hide" | "quit";
+  resetQueryOnOpen?: boolean;
+}
+
+export interface SearchPatch {
+  resultLimit?: number;
+  excludedTypes?: string[];
+  rankingUsage?: boolean;
+  rankingRecency?: boolean;
+  rankingFuzzy?: boolean;
+}
+
+export interface LocalizedText {
+  en: string;
+  it?: string | null;
+  de?: string | null;
+}
+
+export interface ExtensionProviderInfo {
+  id: string;
+  name: string;
+  description: string;
+  trigger: string | null;
+}
+
+export interface ExtensionCommandInfo {
+  id: string;
+  trigger: string;
+  title: LocalizedText;
+  description: LocalizedText;
+}
+
+export interface ExtensionInfo {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  author: string;
+  enabled: boolean;
+  valid: boolean;
+  error: string | null;
+  permissions: string[];
+  providers: ExtensionProviderInfo[];
+  commands: ExtensionCommandInfo[];
+  bundled: boolean;
+}
+
+export interface UpdateInfo {
+  version: string;
+  currentVersion: string;
+  notes: string | null;
+  date: string | null;
+}
+
+export interface UpdateStatus {
+  currentVersion: string;
+  configured: boolean;
+  /** "idle", "not_configured", "up_to_date", "available", "downloading", "installing", "error" or "signature_error". */
+  state: string;
+  available: UpdateInfo | null;
+  postponedVersion: string | null;
+  error: string | null;
+}
+
+export interface UpdateProgress {
+  phase: string;
+  downloaded: number;
+  total: number | null;
+  percent: number | null;
+  message: string | null;
 }
 
 export interface ClipboardEntry {

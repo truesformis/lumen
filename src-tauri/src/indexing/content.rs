@@ -468,7 +468,7 @@ fn write_result(
     ) {
         Ok(_) => true,
         Err(error) => {
-            eprintln!("lumen: content index write failed for file {file_id}: {error}");
+            crate::elog!("lumen: content index write failed for file {file_id}: {error}");
             false
         }
     }
@@ -600,7 +600,7 @@ pub fn spawn(db: Arc<Database>, cancel: Arc<AtomicBool>, rx: Receiver<ContentMsg
                 let started = Instant::now();
                 let processed = scan_pending(&db, &cancel, usize::MAX);
                 if processed > 0 {
-                    eprintln!(
+                    crate::elog!(
                         "lumen: content index updated for {processed} documents in {} ms",
                         started.elapsed().as_millis()
                     );

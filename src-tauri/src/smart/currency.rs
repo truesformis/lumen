@@ -421,6 +421,7 @@ fn error(original: &str, title: &str, detail: &str, status: &str, status_label: 
         provider: Some(PROVIDER_NAME.to_string()),
         rate_date: None,
         last_success_at: None,
+        command: None,
     }
 }
 
@@ -497,6 +498,7 @@ pub fn try_convert(query: &str, conn: &Connection) -> Option<SmartResult> {
             provider: Some(PROVIDER_NAME.to_string()),
             rate_date: meta_status.rate_date.clone(),
             last_success_at,
+            command: None,
         });
     }
 
@@ -569,6 +571,7 @@ pub fn try_convert(query: &str, conn: &Connection) -> Option<SmartResult> {
                 .filter(|date| !date.is_empty())
         }),
         last_success_at,
+        command: None,
     })
 }
 

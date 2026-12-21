@@ -85,6 +85,25 @@ export function WebSettingsTab({ onToast }: TabProps) {
     }
   };
 
+  const handleClearCache = async () => {
+    if (busy) {
+      return;
+    }
+    setBusy(true);
+    try {
+      setWeb(await lumenApi.webClearCache());
+      onToast("info", t("web.cacheCleared"));
+    } catch (error) {
+      console.error("Lumen: web_clear_cache failed", error);
+      onToast(
+        "warning",
+        typeof error === "string" ? error : t("web.cacheError"),
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleRemoveKey = async () => {
     if (busy) {
       return;
@@ -209,6 +228,23 @@ export function WebSettingsTab({ onToast }: TabProps) {
         </div>
       </section>
 
+      <section className="settings-section">
+        <div className="settings-section-title">{t("web.cache")}</div>
+        <div className="settings-status-row">
+          <div className="settings-rowhint min-w-0">
+            {t("web.cacheNote", { count: web.cachedQueries })}
+          </div>
+          <button
+            type="button"
+            className="settings-button"
+            disabled={busy || web.cachedQueries === 0}
+            onClick={() => void handleClearCache()}
+          >
+            {t("web.clearCache")}
+          </button>
+        </div>
+      </section>
+
       {provider?.requiresKey && (
         <section className="settings-section settings-section--last">
           <div className="settings-section-title">{t("web.apiKey")}</div>
@@ -253,7 +289,7 @@ export function WebSettingsTab({ onToast }: TabProps) {
             </div>
           )}
           <div className="settings-rowhint settings-rowhint--block">
-            {t("web.note")}
+            {web.hasApiKey ? t("web.keyStorage") : t("web.note")}
           </div>
         </section>
       )}
