@@ -103,6 +103,10 @@ fn expand_target(target: &str) -> String {
 }
 
 fn is_file_system_path(target: &str) -> bool {
+    let lower = target.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return false;
+    }
     target.starts_with("{home}") || target.contains('\\') || target.contains('/')
 }
 

@@ -12,6 +12,7 @@ interface ResultItemProps {
   highlightTerms: string[];
   onSelect: (index: number) => void;
   onOpen: (result: DisplayResult) => void;
+  onContextMenu: (result: DisplayResult, clientX: number, clientY: number) => void;
 }
 
 function HighlightedText({ text, terms }: { text: string; terms: string[] }) {
@@ -41,6 +42,7 @@ export const ResultItem = memo(function ResultItem({
   highlightTerms: terms,
   onSelect,
   onOpen,
+  onContextMenu,
 }: ResultItemProps) {
   const isApp = result.kind === "application";
   const handleClick = () => {
@@ -80,6 +82,11 @@ export const ResultItem = memo(function ResultItem({
       }}
       onClick={handleClick}
       onDoubleClick={handleDoubleClick}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        onContextMenu(result, event.clientX, event.clientY);
+      }}
     >
       {selected && (
         <motion.span

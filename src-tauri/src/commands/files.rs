@@ -1,7 +1,8 @@
-//! File and folder actions: open, containing folder, copy path/file, rename,
-//! delete to Recycle Bin, with usage recording.
+//! File and folder actions. Every command validates the item through the
+//! indexed roots in `fileops`, runs filesystem work on a blocking worker, and
+//! returns a typed outcome for the interface.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -9,6 +10,7 @@ use tauri::State;
 
 use crate::database::repository;
 use crate::database::Database;
+use crate::fileops::{self, OpOutcome};
 use crate::indexing::IndexManager;
 use crate::system;
 
@@ -17,163 +19,243 @@ use crate::system;
 pub struct FileActionOutcome {
     pub ok: bool,
     pub message: Option<String>,
+    pub info: Option<String>,
     pub new_path: Option<String>,
+    pub new_paths: Vec<String>,
 }
 
-fn ok() -> FileActionOutcome {
-    FileActionOutcome {
-        ok: true,
-        message: None,
-        new_path: None,
-    }
-}
-
-fn fail(message: impl Into<String>) -> FileActionOutcome {
-    FileActionOutcome {
-        ok: false,
-        message: Some(message.into()),
-        new_path: None,
-    }
-}
-
-fn existing_path(path: &str) -> Result<PathBuf, FileActionOutcome> {
-    let p = PathBuf::from(path);
-    if !p.exists() {
-        return Err(fail("This item no longer exists on disk."));
-    }
-    Ok(p)
-}
-
-#[tauri::command]
-pub fn open_file(path: String, db: State<'_, Arc<Database>>) -> FileActionOutcome {
-    let p = match existing_path(&path) {
-        Ok(p) => p,
-        Err(outcome) => return outcome,
-    };
-    match system::shell_open(&path) {
-        Ok(()) => {
-            let label = p
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| path.clone());
-            let kind = if p.is_dir() { "folder" } else { "file" };
-            let conn = db.writer();
-            let _ = repository::record_usage(
-                &conn,
-                &format!("file:{}", path.to_lowercase()),
-                kind,
-                &label,
-                &path,
-            );
-            ok()
+impl FileActionOutcome {
+    fn success(outcome: OpOutcome) -> Self {
+        Self {
+            ok: true,
+            message: None,
+            info: (!outcome.info.is_empty()).then_some(outcome.info),
+            new_path: outcome.new_path,
+            new_paths: outcome.paths,
         }
-        Err(_) => fail("Could not open this item."),
+    }
+
+    fn plain() -> Self {
+        Self::success(OpOutcome {
+            info: String::new(),
+            new_path: None,
+            paths: Vec::new(),
+        })
+    }
+
+    fn failure(message: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            message: Some(message.into()),
+            info: None,
+            new_path: None,
+            new_paths: Vec::new(),
+        }
     }
 }
 
-#[tauri::command]
-pub fn open_file_location(path: String) -> FileActionOutcome {
-    if existing_path(&path).is_err() {
-        return fail("This item no longer exists on disk.");
-    }
-    match system::reveal_in_explorer(&path) {
-        Ok(()) => ok(),
-        Err(_) => fail("Could not open the containing folder."),
-    }
-}
-
-#[tauri::command]
-pub fn copy_path(path: String) -> FileActionOutcome {
-    match system::copy_text_to_clipboard(&path) {
-        Ok(()) => ok(),
-        Err(message) => fail(message),
+async fn run_task<T, F>(task: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    match tauri::async_runtime::spawn_blocking(task).await {
+        Ok(result) => result,
+        Err(error) => Err(format!("The file action could not run: {error}")),
     }
 }
 
-#[tauri::command]
-pub fn copy_file(path: String) -> FileActionOutcome {
-    if existing_path(&path).is_err() {
-        return fail("This item no longer exists on disk.");
-    }
-    match system::copy_file_to_clipboard(&path) {
-        Ok(()) => ok(),
-        Err(message) => fail(message),
-    }
+async fn run_outcome<F>(task: F) -> Result<FileActionOutcome, String>
+where
+    F: FnOnce() -> Result<OpOutcome, String> + Send + 'static,
+{
+    Ok(match run_task(task).await {
+        Ok(outcome) => FileActionOutcome::success(outcome),
+        Err(message) => FileActionOutcome::failure(message),
+    })
+}
+
+async fn run_plain<F>(task: F) -> Result<FileActionOutcome, String>
+where
+    F: FnOnce() -> Result<(), String> + Send + 'static,
+{
+    Ok(match run_task(task).await {
+        Ok(()) => FileActionOutcome::plain(),
+        Err(message) => FileActionOutcome::failure(message),
+    })
 }
 
 #[tauri::command]
-pub fn rename_file(
+pub async fn open_file(path: String, db: State<'_, Arc<Database>>) -> Result<FileActionOutcome, String> {
+    let db = db.inner().clone();
+    let result = run_task(move || {
+        let item = fileops::resolve_indexed_item(&db, &path)?;
+        system::shell_open(&item.stored_path)
+            .map_err(|e| format!("Could not open this item. {e}"))?;
+        let label = Path::new(&item.stored_path)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| item.stored_path.clone());
+        let kind = if item.is_dir { "folder" } else { "file" };
+        let conn = db.writer();
+        let _ = repository::record_usage(
+            &conn,
+            &format!("file:{}", item.stored_path.to_lowercase()),
+            kind,
+            &label,
+            &item.stored_path,
+        );
+        Ok(())
+    })
+    .await;
+    Ok(match result {
+        Ok(()) => FileActionOutcome::plain(),
+        Err(message) => FileActionOutcome::failure(message),
+    })
+}
+
+#[tauri::command]
+pub async fn open_file_location(path: String, db: State<'_, Arc<Database>>) -> Result<FileActionOutcome, String> {
+    let db = db.inner().clone();
+    run_plain(move || fileops::reveal_item(&db, &path)).await
+}
+
+#[tauri::command]
+pub async fn open_containing_folder(
+    path: String,
+    db: State<'_, Arc<Database>>,
+) -> Result<FileActionOutcome, String> {
+    let db = db.inner().clone();
+    run_plain(move || fileops::open_containing_folder(&db, &path)).await
+}
+
+#[tauri::command]
+pub async fn copy_path(path: String, db: State<'_, Arc<Database>>) -> Result<FileActionOutcome, String> {
+    let db = db.inner().clone();
+    run_plain(move || fileops::copy_path_text(&db, &path)).await
+}
+
+#[tauri::command]
+pub async fn copy_filename(path: String, db: State<'_, Arc<Database>>) -> Result<FileActionOutcome, String> {
+    let db = db.inner().clone();
+    run_plain(move || fileops::copy_filename_text(&db, &path)).await
+}
+
+#[tauri::command]
+pub async fn copy_file(
+    path: String,
+    cut: bool,
+    db: State<'_, Arc<Database>>,
+) -> Result<FileActionOutcome, String> {
+    let db = db.inner().clone();
+    run_outcome(move || fileops::copy_clipboard(&db, &path, cut)).await
+}
+
+#[tauri::command]
+pub async fn paste_files(
+    selected_path: String,
+    db: State<'_, Arc<Database>>,
+    manager: State<'_, Arc<IndexManager>>,
+) -> Result<FileActionOutcome, String> {
+    let db = db.inner().clone();
+    let manager = manager.inner().clone();
+    run_outcome(move || fileops::paste_items(&db, Some(manager.as_ref()), &selected_path)).await
+}
+
+#[tauri::command]
+pub async fn rename_file(
     path: String,
     new_name: String,
     db: State<'_, Arc<Database>>,
     manager: State<'_, Arc<IndexManager>>,
-) -> FileActionOutcome {
-    let p = match existing_path(&path) {
-        Ok(p) => p,
-        Err(outcome) => return outcome,
-    };
-    let name = new_name.trim();
-    if name.is_empty() {
-        return fail("The name cannot be empty.");
-    }
-    if name == "." || name == ".." || name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|']) {
-        return fail("That name contains characters Windows does not allow.");
-    }
-    let Some(parent) = p.parent() else {
-        return fail("This item cannot be renamed.");
-    };
-    let new_path = parent.join(name);
-    if new_path.as_os_str().len() == 0 {
-        return fail("The name cannot be empty.");
-    }
-    if new_path.exists() && !new_path.to_string_lossy().eq_ignore_ascii_case(&path) {
-        return fail("An item with that name already exists in this folder.");
-    }
-    if let Err(error) = std::fs::rename(&p, &new_path) {
-        return fail(format!("Could not rename: {error}"));
-    }
-    let new_path_text = repository::strip_verbatim(&new_path.to_string_lossy());
-    {
-        let conn = db.writer();
-        if let Err(error) = repository::rename_file_path(&conn, &path, &new_path_text) {
-            // The filesystem rename succeeded; force an index refresh so the
-            // index catches up even if the direct update failed.
-            eprintln!("lumen: rename index update failed: {error}");
-            drop(conn);
-            manager.path_changed(p.clone());
-            manager.path_changed(new_path.clone());
-        }
-    }
-    FileActionOutcome {
-        ok: true,
-        message: None,
-        new_path: Some(new_path_text),
-    }
+) -> Result<FileActionOutcome, String> {
+    let db = db.inner().clone();
+    let manager = manager.inner().clone();
+    run_outcome(move || {
+        fileops::rename_indexed(&db, Some(manager.as_ref()), &path, &new_name)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn delete_file(
+pub async fn delete_file(
+    path: String,
+    permanent: bool,
+    confirmed: bool,
+    db: State<'_, Arc<Database>>,
+    manager: State<'_, Arc<IndexManager>>,
+) -> Result<FileActionOutcome, String> {
+    let db = db.inner().clone();
+    let manager = manager.inner().clone();
+    run_outcome(move || {
+        fileops::delete_indexed(&db, Some(manager.as_ref()), &path, permanent, confirmed)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn open_terminal(path: String, db: State<'_, Arc<Database>>) -> Result<FileActionOutcome, String> {
+    let db = db.inner().clone();
+    run_plain(move || fileops::open_terminal_for_item(&db, &path)).await
+}
+
+#[tauri::command]
+pub async fn show_properties(path: String, db: State<'_, Arc<Database>>) -> Result<FileActionOutcome, String> {
+    let db = db.inner().clone();
+    run_plain(move || fileops::show_properties_for_item(&db, &path)).await
+}
+
+#[tauri::command]
+pub async fn open_with(path: String, db: State<'_, Arc<Database>>) -> Result<FileActionOutcome, String> {
+    let db = db.inner().clone();
+    run_plain(move || fileops::open_with_for_item(&db, &path)).await
+}
+
+#[tauri::command]
+pub async fn duplicate_file(
     path: String,
     db: State<'_, Arc<Database>>,
     manager: State<'_, Arc<IndexManager>>,
-) -> FileActionOutcome {
-    if let Err(outcome) = existing_path(&path) {
-        return outcome;
-    }
-    match system::recycle_path(&path) {
-        Ok(()) => {
-            {
-                let conn = db.writer();
-                let _ = repository::delete_file_prefix(&conn, &path);
-                // Folders also carry usage entries under their own path.
-                let _ = conn.execute(
-                    "DELETE FROM usage WHERE item_key = ?1",
-                    [format!("file:{}", path.to_lowercase())],
-                );
-            }
-            manager.path_changed(Path::new(&path).to_path_buf());
-            ok()
-        }
-        Err(error) => fail(format!("Could not delete: {error}")),
-    }
+) -> Result<FileActionOutcome, String> {
+    let db = db.inner().clone();
+    let manager = manager.inner().clone();
+    run_outcome(move || fileops::duplicate_item(&db, Some(manager.as_ref()), &path)).await
+}
+
+#[tauri::command]
+pub async fn create_shortcut(
+    path: String,
+    db: State<'_, Arc<Database>>,
+    manager: State<'_, Arc<IndexManager>>,
+) -> Result<FileActionOutcome, String> {
+    let db = db.inner().clone();
+    let manager = manager.inner().clone();
+    run_outcome(move || fileops::create_shortcut_item(&db, Some(manager.as_ref()), &path)).await
+}
+
+#[tauri::command]
+pub async fn compress_to_zip(
+    path: String,
+    db: State<'_, Arc<Database>>,
+    manager: State<'_, Arc<IndexManager>>,
+) -> Result<FileActionOutcome, String> {
+    let db = db.inner().clone();
+    let manager = manager.inner().clone();
+    run_outcome(move || fileops::compress_to_zip(&db, Some(manager.as_ref()), &path)).await
+}
+
+#[tauri::command]
+pub async fn extract_zip(
+    path: String,
+    db: State<'_, Arc<Database>>,
+    manager: State<'_, Arc<IndexManager>>,
+) -> Result<FileActionOutcome, String> {
+    let db = db.inner().clone();
+    let manager = manager.inner().clone();
+    run_outcome(move || fileops::extract_zip_file(&db, Some(manager.as_ref()), &path)).await
+}
+
+#[tauri::command]
+pub fn clipboard_has_files() -> bool {
+    fileops::clipboard_has_files()
 }

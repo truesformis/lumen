@@ -1,62 +1,42 @@
 import { memo } from "react";
 
-import type { DisplayResult } from "../../types";
-
-export type ActionId =
-  | "open"
-  | "admin"
-  | "reveal"
-  | "copyPath"
-  | "copyFile"
-  | "rename"
-  | "delete";
+import type { AppActionInfo, DisplayResult } from "../../types";
+import { ActionIcon } from "./ActionIcon";
+import { buildActions, type ActionId } from "./actionModel";
 
 interface ActionBarProps {
   result: DisplayResult;
+  appActions: AppActionInfo | null;
+  clipboardHasFiles: boolean;
   busy: boolean;
+  busyLabel: string | null;
   onAction: (action: ActionId, result: DisplayResult) => void;
-}
-
-interface ActionButton {
-  id: ActionId;
-  label: string;
-  title: string;
-  danger?: boolean;
+  onMore: (point: { x: number; y: number }, result: DisplayResult) => void;
 }
 
 /** Compact contextual action row for the selected result. */
 export const ActionBar = memo(function ActionBar({
   result,
+  appActions,
+  clipboardHasFiles,
   busy,
+  busyLabel,
   onAction,
+  onMore,
 }: ActionBarProps) {
+  const actions = buildActions({ result, appActions, clipboardHasFiles });
+  const byId = new Map(actions.map((action) => [action.id, action]));
   const isApp = result.kind === "application";
-  // Packaged apps and protocol handlers have no file on disk, so the reveal
-  // action is hidden unless the backend supplied a real path.
-  const canRevealApp = Boolean(result.realPath);
-  const buttons: ActionButton[] = isApp
+  const quickIds: ActionId[] = isApp
     ? [
-        { id: "open", label: "Open", title: "Open (Enter)" },
-        ...(result.canElevate
-          ? [{ id: "admin" as const, label: "Run as admin", title: "Open as administrator" }]
-          : []),
-        ...(canRevealApp
-          ? [{ id: "reveal" as const, label: "Show in folder", title: "Open file location" }]
-          : []),
+        "open",
+        ...(result.canElevate ? (["admin"] as ActionId[]) : []),
+        ...(appActions?.canReveal ? (["reveal"] as ActionId[]) : []),
       ]
-    : [
-        { id: "open", label: "Open", title: "Open (Enter)" },
-        { id: "reveal", label: "Show in folder", title: "Open containing folder" },
-        { id: "copyPath", label: "Copy path", title: "Copy full path" },
-        { id: "copyFile", label: "Copy file", title: "Copy file to clipboard" },
-        { id: "rename", label: "Rename", title: "Rename this item" },
-        {
-          id: "delete",
-          label: "Delete",
-          title: "Move to Recycle Bin",
-          danger: true,
-        },
-      ];
+    : ["open", "copy", "copyPath", "rename", "delete"];
+  const quickActions = quickIds
+    .map((id) => byId.get(id))
+    .filter((action): action is NonNullable<typeof action> => Boolean(action));
 
   return (
     <div
@@ -65,26 +45,76 @@ export const ActionBar = memo(function ActionBar({
       aria-label={`Actions for ${result.title}`}
       onMouseDown={(event) => event.preventDefault()}
     >
-      {buttons.map((button) => (
+      {quickActions.map((action) => (
         <button
-          key={button.id}
+          key={action.id}
           type="button"
           tabIndex={-1}
           disabled={busy}
-          data-action={button.id}
-          title={button.title}
-          className={`action-button${button.danger ? " action-button--danger" : ""}`}
+          data-action={action.id}
+          title={
+            action.disabled
+              ? action.disabledReason
+              : action.shortcut
+                ? `${action.label} (${action.shortcut})`
+                : action.label
+          }
+          className={`action-button action-button--icon${
+            action.danger ? " action-button--danger" : ""
+          }`}
           onClick={(event) => {
             event.stopPropagation();
-            onAction(button.id, result);
+            onAction(action.id, result);
           }}
         >
-          {button.label}
+          <ActionIcon name={action.icon} className="h-[13px] w-[13px]" />
+          <span>{action.label}</span>
         </button>
       ))}
-      <span className="action-bar-kind ml-auto shrink-0 text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--text-tertiary)] opacity-70">
-        {result.kind === "folder" ? "Folder" : result.kind === "application" ? "Application" : result.meta}
-      </span>
+      <button
+        type="button"
+        tabIndex={-1}
+        disabled={busy}
+        data-action="more"
+        aria-haspopup="menu"
+        title="More actions"
+        className="action-button action-button--icon action-button--more"
+        onClick={(event) => {
+          event.stopPropagation();
+          const shell = event.currentTarget.closest<HTMLElement>(".lumen-panel");
+          if (!shell) {
+            return;
+          }
+          const buttonRect = event.currentTarget.getBoundingClientRect();
+          const shellRect = shell.getBoundingClientRect();
+          onMore(
+            {
+              x: buttonRect.right - shellRect.left,
+              y: buttonRect.top - shellRect.top,
+            },
+            result,
+          );
+        }}
+      >
+        <span className="action-more-dots" aria-hidden="true">
+          •••
+        </span>
+        <span>More</span>
+      </button>
+      {busy && busyLabel ? (
+        <span className="action-bar-busy ml-auto flex shrink-0 items-center gap-1.5 text-[10.5px] font-medium text-[var(--text-secondary)]">
+          <span className="lumen-spinner" aria-hidden="true" />
+          {busyLabel}
+        </span>
+      ) : (
+        <span className="action-bar-kind ml-auto shrink-0 text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--text-tertiary)] opacity-70">
+          {result.kind === "folder"
+            ? "Folder"
+            : result.kind === "application"
+              ? "Application"
+              : result.meta}
+        </span>
+      )}
     </div>
   );
 });

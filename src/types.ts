@@ -138,7 +138,16 @@ export interface ActionOutcome {
 }
 
 export interface FileActionOutcome extends ActionOutcome {
+  info: string | null;
   newPath: string | null;
+  newPaths: string[];
+}
+
+export interface AppActionInfo {
+  canLaunch: boolean;
+  canReveal: boolean;
+  canCopyExecutablePath: boolean;
+  canShowProperties: boolean;
 }
 
 export interface BackendSearchItem {
@@ -162,6 +171,8 @@ export interface ToastMessage {
   id: number;
   tone: "info" | "warning";
   text: string;
+  actionLabel?: string;
+  onAction?: () => void;
 }
 
 export type QuickLookKind =

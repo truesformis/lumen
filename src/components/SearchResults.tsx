@@ -10,6 +10,7 @@ interface SearchResultsProps {
   highlightTerms: string[];
   onSelect: (index: number) => void;
   onOpen: (result: DisplayResult) => void;
+  onContextMenu: (result: DisplayResult, clientX: number, clientY: number) => void;
   /** Compact scrolling list while Quick Look is open. */
   compact?: boolean;
   /** Hover-to-select is paused while Quick Look shows a fixed item. */
@@ -26,6 +27,7 @@ export const SearchResults = memo(function SearchResults({
   highlightTerms,
   onSelect,
   onOpen,
+  onContextMenu,
   compact = false,
   interactive = true,
 }: SearchResultsProps) {
@@ -35,9 +37,10 @@ export const SearchResults = memo(function SearchResults({
       (result) => result.index === selectedIndex,
     ) ?? null;
 
-  // In compact mode the list scrolls; keep the highlighted row in view.
+  // The list scrolls when it is compact or longer than the panel; keep the
+  // highlighted row in view without moving rows that are already visible.
   useEffect(() => {
-    if (!compact || !selectedResult) {
+    if (!selectedResult) {
       return;
     }
     const frame = window.requestAnimationFrame(() => {
@@ -107,6 +110,7 @@ export const SearchResults = memo(function SearchResults({
                   highlightTerms={highlightTerms}
                   onSelect={onSelect}
                   onOpen={onOpen}
+                  onContextMenu={onContextMenu}
                 />
               ))}
             </div>

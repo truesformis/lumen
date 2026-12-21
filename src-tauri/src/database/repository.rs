@@ -635,11 +635,13 @@ pub fn rename_file_path(conn: &Connection, old_path: &str, new_path: &str) -> Re
         let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
         if is_dir {
             // Update descendants first (prefix stored with original casing).
-            let prefix_old = format!("{old_path}\\%");
             // Fetch and update each descendant path.
             let descendants: Vec<(i64, String)> = {
-                let esc = old_path.replace('%', "\\%").replace('_', "\\_");
-                let pattern = format!("{esc}\\%");
+                let esc = old_path
+                    .replace('\\', "\\\\")
+                    .replace('%', "\\%")
+                    .replace('_', "\\_");
+                let pattern = format!("{esc}\\\\%");
                 let mut stmt = tx
                     .prepare("SELECT id, path FROM files WHERE path LIKE ?1 ESCAPE '\\'")
                     .map_err(|e| e.to_string())?;
@@ -716,8 +718,11 @@ pub fn delete_file_exact(conn: &Connection, path: &str) -> Result<(), String> {
 }
 
 pub fn delete_file_prefix(conn: &Connection, path: &str) -> Result<(), String> {
-    let escaped = path.replace('%', "\\%").replace('_', "\\_");
-    let prefix = format!("{escaped}\\%");
+    let escaped = path
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
+    let prefix = format!("{escaped}\\\\%");
     conn.execute(
         "DELETE FROM files WHERE path = ?1 OR path LIKE ?2 ESCAPE '\\'",
         params![path, prefix],

@@ -1,5 +1,6 @@
 mod commands;
 mod database;
+mod fileops;
 mod hotkeys;
 mod indexing;
 mod quicklook;
@@ -47,12 +48,26 @@ pub fn run() {
             commands::indexing::clear_usage_history,
             commands::applications::open_app,
             commands::applications::open_app_location,
+            commands::applications::app_actions,
+            commands::applications::copy_app_executable_path,
+            commands::applications::show_app_properties,
             commands::files::open_file,
             commands::files::open_file_location,
+            commands::files::open_containing_folder,
             commands::files::copy_path,
+            commands::files::copy_filename,
             commands::files::copy_file,
+            commands::files::paste_files,
             commands::files::rename_file,
             commands::files::delete_file,
+            commands::files::open_terminal,
+            commands::files::show_properties,
+            commands::files::open_with,
+            commands::files::duplicate_file,
+            commands::files::create_shortcut,
+            commands::files::compress_to_zip,
+            commands::files::extract_zip,
+            commands::files::clipboard_has_files,
             commands::quicklook::quicklook_preview,
         ])
         .setup(|app| {

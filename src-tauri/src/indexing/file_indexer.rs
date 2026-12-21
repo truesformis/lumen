@@ -59,7 +59,18 @@ pub fn apply_live_path(
     path: &Path,
     exclusions: &HashSet<String>,
 ) -> Result<(), String> {
-    if scanner::path_is_excluded(path, exclusions) {
+    // Exclusions apply below the indexed root only: a root can live under a
+    // folder whose name happens to be on the exclusion list (for example a
+    // test or user folder inside AppData).
+    let relative = path.strip_prefix(root_path).unwrap_or(path);
+    let excluded = relative.components().any(|component| {
+        component
+            .as_os_str()
+            .to_str()
+            .map(|name| exclusions.contains(&name.to_lowercase()))
+            .unwrap_or(false)
+    });
+    if excluded {
         return Ok(());
     }
     let path_text = scanner::normalized(path);

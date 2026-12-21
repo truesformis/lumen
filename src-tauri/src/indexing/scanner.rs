@@ -7,13 +7,6 @@ use std::time::Duration;
 
 use crate::database::repository::{self, strip_verbatim, FileRecord};
 
-pub fn path_is_excluded(path: &Path, exclusions: &HashSet<String>) -> bool {
-    path.components().any(|c| {
-        let name = c.as_os_str().to_string_lossy().to_lowercase();
-        exclusions.contains(&name)
-    })
-}
-
 fn root_is_excluded(path: &Path, root: &Path, exclusions: &HashSet<String>) -> bool {
     // Only inspect components below the root, so choosing a folder that lives
     // under a normally excluded name (for example a custom "build" folder)

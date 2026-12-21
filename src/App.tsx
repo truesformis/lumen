@@ -5,8 +5,16 @@ import { EmptyState } from "./components/EmptyState";
 import { SearchBar } from "./components/SearchBar";
 import { SearchResults } from "./components/SearchResults";
 import { AlertIcon, InfoIcon } from "./components/icons";
-import { ActionBar, type ActionId } from "./features/actions/ActionBar";
-import { ActionDialog } from "./features/actions/ActionDialog";
+import { ActionBar } from "./features/actions/ActionBar";
+import {
+  ActionDialog,
+  type DialogMode,
+} from "./features/actions/ActionDialog";
+import { ContextMenu } from "./features/actions/ContextMenu";
+import {
+  buildActions,
+  type ActionId,
+} from "./features/actions/actionModel";
 import { highlightTerms } from "./features/search/highlight";
 import { SearchEmptyState } from "./features/search/SearchStates";
 import { useLocalSearch } from "./features/search/useSearch";
@@ -16,6 +24,7 @@ import {
   useQuickLook,
 } from "./features/quicklook/useQuickLook";
 import { SettingsPanel } from "./features/settings/SettingsPanel";
+import { useActionShortcuts } from "./hooks/useActionShortcuts";
 import { useKeyboardNavigation } from "./hooks/useKeyboardNavigation";
 import { useTheme } from "./hooks/useTheme";
 import { useWindowAutoResize } from "./hooks/useWindowAutoResize";
@@ -38,7 +47,9 @@ import {
   openResult,
 } from "./services/windowService";
 import type {
+  AppActionInfo,
   DisplayResult,
+  FileActionOutcome,
   IndexStatus,
   SearchResponse,
   ToastMessage,
@@ -46,6 +57,7 @@ import type {
 
 const TOAST_DURATION_INFO = 4200;
 const TOAST_DURATION_WARNING = 7500;
+const TOAST_DURATION_ACTION = 9000;
 
 const EMPTY_RESPONSE: SearchResponse = { sections: [], flat: [] };
 
@@ -62,8 +74,14 @@ const DEFAULT_INDEX_STATUS: IndexStatus = {
 };
 
 interface DialogState {
-  mode: "rename" | "delete";
+  mode: DialogMode;
   result: DisplayResult;
+}
+
+interface MenuState {
+  result: DisplayResult;
+  x: number;
+  y: number;
 }
 
 export default function App() {
@@ -81,7 +99,14 @@ export default function App() {
   const [refreshKey, setRefreshKey] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [dialog, setDialog] = useState<DialogState | null>(null);
+  const [menu, setMenu] = useState<MenuState | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
+  const [busyLabel, setBusyLabel] = useState<string | null>(null);
+  const [clipboardHasFiles, setClipboardHasFiles] = useState(false);
+  const [appActions, setAppActions] = useState<{
+    appId: number;
+    info: AppActionInfo;
+  } | null>(null);
   const [indexStatus, setIndexStatus] = useState<IndexStatus>(DEFAULT_INDEX_STATUS);
   const {
     state: quickLookState,
@@ -98,9 +123,27 @@ export default function App() {
   const toastIdRef = useRef(0);
   const lastCompletedRef = useRef<number | null>(null);
 
-  const showToast = useCallback((tone: ToastMessage["tone"], text: string) => {
-    toastIdRef.current += 1;
-    setToast({ id: toastIdRef.current, tone, text });
+  const showToast = useCallback(
+    (
+      tone: ToastMessage["tone"],
+      text: string,
+      options?: { actionLabel?: string; onAction?: () => void },
+    ) => {
+      toastIdRef.current += 1;
+      setToast({ id: toastIdRef.current, tone, text, ...options });
+    },
+    [],
+  );
+
+  const refreshClipboard = useCallback(async () => {
+    if (!isTauriRuntime()) {
+      return;
+    }
+    try {
+      setClipboardHasFiles(await lumenApi.clipboardHasFiles());
+    } catch {
+      setClipboardHasFiles(false);
+    }
   }, []);
 
   const handleSearchError = useCallback(
@@ -122,6 +165,28 @@ export default function App() {
   );
   const activeIndex = response.flat[selectedIndex] ? selectedIndex : 0;
   const selected = response.flat[activeIndex] ?? null;
+  const selectedAppActions: AppActionInfo | null =
+    selected?.kind === "application" &&
+    selected.appId != null &&
+    appActions?.appId === selected.appId
+      ? appActions.info
+      : null;
+  const menuActions = useMemo(
+    () =>
+      menu
+        ? buildActions({
+            result: menu.result,
+            appActions:
+              menu.result.kind === "application" &&
+              menu.result.appId != null &&
+              appActions?.appId === menu.result.appId
+                ? appActions.info
+                : null,
+            clipboardHasFiles,
+          })
+        : [],
+    [menu, appActions, clipboardHasFiles],
+  );
   const terms = useMemo(
     () => (hasQuery ? highlightTerms(query) : []),
     [hasQuery, query],
@@ -134,7 +199,9 @@ export default function App() {
     setSelectedIndex(0);
     setSettingsOpen(false);
     setDialog(null);
+    setMenu(null);
     closeQuickLook();
+    void refreshClipboard();
 
     const warning = hotkeyWarningRef.current;
     if (warning) {
@@ -144,9 +211,10 @@ export default function App() {
       setToast(null);
     }
     setVisible(true);
-  }, [closeQuickLook]);
+  }, [closeQuickLook, refreshClipboard]);
 
   const requestClose = useCallback(() => {
+    setMenu(null);
     closeQuickLook();
     if (!visibleRef.current) {
       return;
@@ -160,6 +228,7 @@ export default function App() {
     setSelectedIndex(0);
     setToast(null);
     setDialog(null);
+    setMenu(null);
     closeQuickLook();
   }, [closeQuickLook]);
 
@@ -237,12 +306,51 @@ export default function App() {
     }
   }, [selected, settingsOpen, activateResult]);
 
+  const closeMenu = useCallback((restoreFocus = true) => {
+    setMenu(null);
+    if (restoreFocus) {
+      window.requestAnimationFrame(() => {
+        inputRef.current?.focus({ preventScroll: true });
+      });
+    }
+  }, []);
+
+  const openContextMenuAt = useCallback(
+    (result: DisplayResult, clientX: number, clientY: number) => {
+      const shell = shellRef.current;
+      if (!shell || result.kind === "web") {
+        return;
+      }
+      const rect = shell.getBoundingClientRect();
+      closeQuickLook();
+      setDialog(null);
+      setSelectedIndex(result.index);
+      setMenu({
+        result,
+        x: clientX - rect.left,
+        y: clientY - rect.top,
+      });
+      void refreshClipboard();
+    },
+    [closeQuickLook, refreshClipboard],
+  );
+
+  const handleMoreActions = useCallback(
+    (point: { x: number; y: number }, result: DisplayResult) => {
+      closeQuickLook();
+      setSelectedIndex(result.index);
+      setMenu({ result, x: point.x, y: point.y });
+      void refreshClipboard();
+    },
+    [closeQuickLook, refreshClipboard],
+  );
+
   const handleToggleQuickLook = useCallback(() => {
     if (quickLookOpen) {
       closeQuickLook();
       return;
     }
-    if (!settingsOpen && !dialog && canPreviewResult(selected)) {
+    if (!settingsOpen && !dialog && !menu && canPreviewResult(selected)) {
       openQuickLook(selected);
     }
   }, [
@@ -251,6 +359,7 @@ export default function App() {
     openQuickLook,
     settingsOpen,
     dialog,
+    menu,
     selected,
   ]);
 
@@ -263,15 +372,61 @@ export default function App() {
       if (!tauri || actionBusyRef.current) {
         return;
       }
+      if (
+        action === "rename" ||
+        action === "delete" ||
+        action === "deletePermanent"
+      ) {
+        if (result.kind === "web" || result.kind === "application") {
+          return;
+        }
+        closeQuickLook();
+        setMenu(null);
+        const mode: DialogMode =
+          action === "rename"
+            ? "rename"
+            : action === "delete"
+              ? "delete"
+              : "deletePermanent";
+        setDialog({ mode, result });
+        return;
+      }
+      if (result.kind === "web") {
+        return;
+      }
+
       actionBusyRef.current = true;
       setActionBusy(true);
+      setMenu(null);
       const path = result.realPath ?? result.target;
+      const isApp = result.kind === "application";
+      let label: string | null = null;
+      if (action === "duplicate") label = "Duplicating…";
+      else if (action === "compress") label = "Compressing…";
+      else if (action === "extract") label = "Extracting…";
+      else if (action === "paste") label = "Pasting…";
+      else if (action === "shortcut") label = "Creating shortcut…";
+      else if (
+        action === "copy" ||
+        action === "cut" ||
+        action === "copyPath" ||
+        action === "copyFilename" ||
+        action === "copyExecutablePath"
+      ) {
+        label = "Copying…";
+      } else if (!isApp) {
+        label = "Working…";
+      }
+      setBusyLabel(label);
+
       try {
         let ok = true;
         let message: string | null = null;
         let info: string | null = null;
+        let closeAfter = false;
+        let refresh = false;
 
-        if (result.kind === "application") {
+        if (isApp) {
           if (result.appId == null) {
             showToast("warning", "This application is no longer in the catalog.");
             return;
@@ -280,43 +435,122 @@ export default function App() {
             const outcome = await lumenApi.openApp(result.appId, true);
             ok = outcome.ok;
             message = outcome.message;
+            closeAfter = ok;
           } else if (action === "reveal") {
             const outcome = await lumenApi.openAppLocation(result.appId);
             ok = outcome.ok;
             message = outcome.message;
+            closeAfter = ok;
+          } else if (action === "copyExecutablePath") {
+            const outcome = await lumenApi.copyAppExecutablePath(result.appId);
+            ok = outcome.ok;
+            message = outcome.message;
+            info = "Executable path copied to clipboard.";
+            if (ok) await refreshClipboard();
+          } else if (action === "properties" || action === "appProperties") {
+            const outcome = await lumenApi.showAppProperties(result.appId);
+            ok = outcome.ok;
+            message = outcome.message;
+            closeAfter = ok;
+          } else {
+            return;
           }
-        } else if (action === "reveal") {
-          const outcome = await lumenApi.openFileLocation(path);
-          ok = outcome.ok;
-          message = outcome.message;
-        } else if (action === "copyPath") {
-          const outcome = await lumenApi.copyPath(path);
-          ok = outcome.ok;
-          message = outcome.message;
-          info = "Path copied to clipboard.";
-        } else if (action === "copyFile") {
-          const outcome = await lumenApi.copyFile(path);
-          ok = outcome.ok;
-          message = outcome.message;
-          info = "Item copied to clipboard.";
-        } else if (action === "rename") {
-          closeQuickLook();
-          setDialog({ mode: "rename", result });
-          return;
-        } else if (action === "delete") {
-          closeQuickLook();
-          setDialog({ mode: "delete", result });
-          return;
+        } else {
+          const applyOutcome = (next: FileActionOutcome) => {
+            ok = next.ok;
+            message = next.message;
+            if (next.ok && next.info) {
+              info = next.info;
+            }
+          };
+          switch (action) {
+            case "reveal":
+              applyOutcome(await lumenApi.openFileLocation(path));
+              closeAfter = ok;
+              break;
+            case "containingFolder":
+              applyOutcome(await lumenApi.openContainingFolder(path));
+              closeAfter = ok;
+              break;
+            case "terminal":
+              applyOutcome(await lumenApi.openTerminal(path));
+              closeAfter = ok;
+              break;
+            case "properties":
+              applyOutcome(await lumenApi.showProperties(path));
+              closeAfter = ok;
+              break;
+            case "openWith":
+              applyOutcome(await lumenApi.openWith(path));
+              closeAfter = ok;
+              break;
+            case "copyPath":
+              applyOutcome(await lumenApi.copyPath(path));
+              if (ok) {
+                info = info ?? "Full path copied to clipboard.";
+                await refreshClipboard();
+              }
+              break;
+            case "copyFilename":
+              applyOutcome(await lumenApi.copyFilename(path));
+              if (ok) {
+                info = info ?? "Filename copied to clipboard.";
+                await refreshClipboard();
+              }
+              break;
+            case "copy":
+              applyOutcome(await lumenApi.copyFile(path, false));
+              if (ok) {
+                info = info ?? "Copied to clipboard.";
+                setClipboardHasFiles(true);
+              }
+              break;
+            case "cut":
+              applyOutcome(await lumenApi.copyFile(path, true));
+              if (ok) {
+                info = info ?? "Cut to clipboard.";
+                setClipboardHasFiles(true);
+              }
+              break;
+            case "paste":
+              applyOutcome(await lumenApi.pasteFiles(path));
+              refresh = ok;
+              await refreshClipboard();
+              break;
+            case "duplicate":
+              applyOutcome(await lumenApi.duplicateFile(path));
+              refresh = ok;
+              break;
+            case "shortcut":
+              applyOutcome(await lumenApi.createShortcut(path));
+              refresh = ok;
+              break;
+            case "compress":
+              applyOutcome(await lumenApi.compressToZip(path));
+              refresh = ok;
+              break;
+            case "extract":
+              applyOutcome(await lumenApi.extractZip(path));
+              refresh = ok;
+              break;
+            default:
+              return;
+          }
         }
 
         if (!ok) {
           showToast("warning", message ?? "The action could not be completed.");
           return;
         }
-        if (action === "admin" || action === "reveal") {
+        if (closeAfter) {
           requestClose();
-        } else if (info) {
+          return;
+        }
+        if (info) {
           showToast("info", info);
+        }
+        if (refresh) {
+          setRefreshKey((key) => key + 1);
         }
       } catch (error) {
         console.error("Lumen: action failed", error);
@@ -324,9 +558,10 @@ export default function App() {
       } finally {
         actionBusyRef.current = false;
         setActionBusy(false);
+        setBusyLabel(null);
       }
     },
-    [activateResult, closeQuickLook, requestClose, showToast, tauri],
+    [activateResult, closeQuickLook, refreshClipboard, requestClose, showToast, tauri],
   );
 
   const handleDialogConfirm = useCallback(
@@ -335,6 +570,11 @@ export default function App() {
         return null;
       }
       const path = dialog.result.realPath ?? dialog.result.target;
+      const focusInput = () => {
+        window.requestAnimationFrame(() => {
+          inputRef.current?.focus({ preventScroll: true });
+        });
+      };
       try {
         if (dialog.mode === "rename") {
           const outcome = await lumenApi.renameFile(path, value);
@@ -344,17 +584,55 @@ export default function App() {
           setDialog(null);
           setSelectedIndex(0);
           setRefreshKey((key) => key + 1);
-          showToast("info", `Renamed to “${value.trim()}”.`);
+          focusInput();
+          const originalName = dialog.result.title;
+          const renamedName = value.trim();
+          const newPath = outcome.newPath;
+          showToast("info", outcome.info ?? `Renamed to “${renamedName}”.`, {
+            actionLabel: "Undo",
+            onAction: () => {
+              if (!newPath) {
+                return;
+              }
+              void (async () => {
+                try {
+                  const undoOutcome = await lumenApi.renameFile(
+                    newPath,
+                    originalName,
+                  );
+                  setRefreshKey((key) => key + 1);
+                  if (undoOutcome.ok) {
+                    showToast("info", `Restored the name “${originalName}”.`);
+                  } else {
+                    showToast(
+                      "warning",
+                      undoOutcome.message ?? "Could not undo the rename.",
+                    );
+                  }
+                } catch {
+                  showToast("warning", "Could not undo the rename.");
+                }
+              })();
+            },
+          });
           return null;
         }
-        const outcome = await lumenApi.deleteFile(path);
+        const permanent = dialog.mode === "deletePermanent";
+        const outcome = await lumenApi.deleteFile(path, permanent, true);
         if (!outcome.ok) {
           return outcome.message ?? "Could not delete this item.";
         }
         setDialog(null);
         setSelectedIndex(0);
         setRefreshKey((key) => key + 1);
-        showToast("info", `Moved “${dialog.result.title}” to the Recycle Bin.`);
+        focusInput();
+        showToast(
+          "info",
+          outcome.info ??
+            (permanent
+              ? `Deleted “${dialog.result.title}” permanently.`
+              : `Moved “${dialog.result.title}” to the Recycle Bin.`),
+        );
         return null;
       } catch (error) {
         console.error("Lumen: file action failed", error);
@@ -362,6 +640,13 @@ export default function App() {
       }
     },
     [dialog, showToast],
+  );
+
+  const runAction = useCallback(
+    (action: ActionId, result: DisplayResult) => {
+      void handleAction(action, result);
+    },
+    [handleAction],
   );
 
   const handleExitComplete = useCallback(() => {
@@ -471,6 +756,43 @@ export default function App() {
     return () => window.cancelAnimationFrame(frame);
   }, [visible]);
 
+  // Fetch application-specific action availability for the selected app.
+  useEffect(() => {
+    if (!tauri || !visible || selected?.kind !== "application" || selected.appId == null) {
+      return;
+    }
+    const appId = selected.appId;
+    let cancelled = false;
+    lumenApi
+      .appActions(appId)
+      .then((info) => {
+        if (!cancelled) {
+          setAppActions({ appId, info });
+        }
+      })
+      .catch((error) => {
+        console.warn("Lumen: app_actions failed", error);
+        if (!cancelled) {
+          setAppActions(null);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tauri, visible, selected?.kind, selected?.appId]);
+
+  // The clipboard can change in File Explorer while Lumen is open.
+  useEffect(() => {
+    if (!tauri) {
+      return;
+    }
+    const handleFocus = () => {
+      void refreshClipboard();
+    };
+    window.addEventListener("focus", handleFocus);
+    return () => window.removeEventListener("focus", handleFocus);
+  }, [tauri, refreshClipboard]);
+
   // Escape closes settings (when open) without hiding Lumen.
   useEffect(() => {
     if (!visible || !settingsOpen || dialog) {
@@ -492,8 +814,24 @@ export default function App() {
   // Keep the native window height equal to the rendered panel.
   useWindowAutoResize(shellRef, visible);
 
+  useActionShortcuts({
+    active:
+      visible &&
+      !settingsOpen &&
+      !dialog &&
+      !menu &&
+      !actionBusy &&
+      selected !== null,
+    selected,
+    inputRef,
+    clipboardHasFiles,
+    appCanCopyExecutablePath: Boolean(selectedAppActions?.canCopyExecutablePath),
+    appCanShowProperties: Boolean(selectedAppActions?.canShowProperties),
+    onAction: runAction,
+  });
+
   useKeyboardNavigation({
-    active: visible && !settingsOpen && !dialog,
+    active: visible && !settingsOpen && !dialog && !menu,
     itemCount: response.flat.length,
     selectedIndex: activeIndex,
     inputRef,
@@ -501,7 +839,8 @@ export default function App() {
     onActivate: handleActivateSelected,
     onEscape: requestClose,
     quickLookOpen,
-    canPreviewSelected: canPreviewResult(selected) && !settingsOpen && !dialog,
+    canPreviewSelected:
+      canPreviewResult(selected) && !settingsOpen && !dialog && !menu,
     onToggleQuickLook: handleToggleQuickLook,
     onCloseQuickLook: closeQuickLook,
   });
@@ -511,7 +850,11 @@ export default function App() {
       return;
     }
     const duration =
-      toast.tone === "warning" ? TOAST_DURATION_WARNING : TOAST_DURATION_INFO;
+      toast.tone === "warning"
+        ? TOAST_DURATION_WARNING
+        : toast.actionLabel
+          ? TOAST_DURATION_ACTION
+          : TOAST_DURATION_INFO;
     const timer = window.setTimeout(() => {
       setToast((current) => (current?.id === toast.id ? null : current));
     }, duration);
@@ -527,6 +870,12 @@ export default function App() {
               key="lumen-shell"
               ref={shellRef}
               className="lumen-panel relative w-full overflow-hidden"
+              onContextMenu={(event) => {
+                const target = event.target as HTMLElement | null;
+                if (!target?.closest(".action-dialog-input")) {
+                  event.preventDefault();
+                }
+              }}
               initial={{ opacity: 0, scale: 0.965, y: 8 }}
               animate={{
                 opacity: 1,
@@ -558,6 +907,7 @@ export default function App() {
                   closeQuickLook();
                   setSettingsOpen((open) => !open);
                   setDialog(null);
+                  setMenu(null);
                   window.requestAnimationFrame(() => {
                     inputRef.current?.focus({ preventScroll: true });
                   });
@@ -603,6 +953,7 @@ export default function App() {
                           highlightTerms={terms}
                           onSelect={setSelectedIndex}
                           onOpen={handleOpenResult}
+                          onContextMenu={openContextMenuAt}
                           compact={quickLookOpen}
                           interactive={!quickLookOpen}
                         />
@@ -647,7 +998,7 @@ export default function App() {
                       state={quickLookState}
                       onClose={closeQuickLook}
                       onOpen={(target) => void activateResult(target)}
-                      onReveal={(target) => void handleAction("reveal", target)}
+                      onReveal={(target) => runAction("reveal", target)}
                     />
                   </motion.div>
                 )}
@@ -660,10 +1011,26 @@ export default function App() {
                 selected.kind !== "web" && (
                   <ActionBar
                     result={selected}
+                    appActions={selectedAppActions}
+                    clipboardHasFiles={clipboardHasFiles}
                     busy={actionBusy}
-                    onAction={(action, result) => void handleAction(action, result)}
+                    busyLabel={busyLabel}
+                    onAction={runAction}
+                    onMore={handleMoreActions}
                   />
                 )}
+
+              {menu && (
+                <ContextMenu
+                  result={menu.result}
+                  actions={menuActions}
+                  x={menu.x}
+                  y={menu.y}
+                  shellRef={shellRef}
+                  onAction={runAction}
+                  onClose={closeMenu}
+                />
+              )}
 
               <AnimatePresence initial={false}>
                 {toast && (
@@ -682,9 +1049,24 @@ export default function App() {
                     ) : (
                       <InfoIcon className="h-4 w-4 shrink-0 text-[var(--accent)]" />
                     )}
-                    <span className="truncate" title={toast.text}>
+                    <span className="min-w-0 flex-1 truncate" title={toast.text}>
                       {toast.text}
                     </span>
+                    {toast.actionLabel && toast.onAction && (
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        className="toast-action"
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => {
+                          const action = toast.onAction;
+                          setToast(null);
+                          action?.();
+                        }}
+                      >
+                        {toast.actionLabel}
+                      </button>
+                    )}
                   </motion.div>
                 )}
               </AnimatePresence>

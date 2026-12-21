@@ -146,6 +146,38 @@ pub fn read_shortcut(path: &str) -> Result<ShortcutInfo, String> {
     }
 }
 
+/// Create a Windows `.lnk` shortcut with the native shell-link COM object.
+/// The caller chooses a validated, non-existing shortcut path.
+pub fn create_shortcut(
+    shortcut_path: &str,
+    target: &str,
+    working_dir: Option<&str>,
+) -> Result<(), String> {
+    let _com = ComGuard::mta();
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&CLSID_SHELL_LINK, None, CLSCTX_INPROC_SERVER)
+            .map_err(|e| format!("shell link unavailable: {e}"))?;
+        let target_w = wide(target);
+        link.SetPath(PCWSTR(target_w.as_ptr()))
+            .map_err(|e| format!("shortcut target unavailable: {e}"))?;
+        if let Some(dir) = working_dir.filter(|d| !d.trim().is_empty()) {
+            let dir_w = wide(dir);
+            link.SetWorkingDirectory(PCWSTR(dir_w.as_ptr()))
+                .map_err(|e| format!("shortcut working directory unavailable: {e}"))?;
+        }
+        let description_w = wide("Created with Lumen");
+        let _ = link.SetDescription(PCWSTR(description_w.as_ptr()));
+        let persist: IPersistFile = link
+            .cast()
+            .map_err(|e| format!("shell link persistence unavailable: {e}"))?;
+        let path_w = wide(shortcut_path);
+        persist
+            .Save(PCWSTR(path_w.as_ptr()), true)
+            .map_err(|e| format!("could not save shortcut: {e}"))?;
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone)]
 pub struct StartMenuDir {
     pub path: PathBuf,

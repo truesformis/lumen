@@ -1,13 +1,22 @@
 //! Thin Windows-specific helpers for monitor placement, window styling,
 //! taskbar visibility and launching items through the Windows shell.
 
+/// Files and operation read from the Windows clipboard (`CF_HDROP` plus the
+/// preferred drop effect used by Explorer for cut versus copy).
+#[derive(Debug, Clone, Default)]
+pub struct ClipboardFiles {
+    pub paths: Vec<std::path::PathBuf>,
+    pub cut: bool,
+}
+
 #[cfg(target_os = "windows")]
 mod platform {
-    use std::ffi::OsStr;
+    use std::ffi::{OsStr, OsString};
     use std::mem::{size_of, zeroed};
-    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use std::ptr;
 
+    use super::ClipboardFiles;
     use windows_sys::Win32::Foundation::{GlobalFree, HWND, POINT, RECT};
     use windows_sys::Win32::Graphics::Dwm::{
         DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE,
@@ -18,19 +27,21 @@ mod platform {
         BITMAPINFOHEADER, DIB_RGB_COLORS, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     };
     use windows_sys::Win32::System::DataExchange::{
-        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+        CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+        RegisterClipboardFormatW, SetClipboardData,
     };
     use windows_sys::Win32::System::Memory::{
-        GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE,
+        GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
     };
     use windows_sys::Win32::System::Threading::{
         GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
     };
     use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     use windows_sys::Win32::UI::Shell::{
-        DefSubclassProc, SetWindowSubclass, SHFileOperationW, SHGetFileInfoW, ShellExecuteW,
-        FOF_ALLOWUNDO, FOF_NOERRORUI, FOF_NOCONFIRMATION, FOF_SILENT, FO_DELETE, SHFILEINFOW,
-        SHFILEOPSTRUCTW, SHGFI_ICON, SHGFI_LARGEICON,
+        DefSubclassProc, SetWindowSubclass, SHFileOperationW, SHGetFileInfoW, ShellExecuteExW,
+        ShellExecuteW, FOF_ALLOWUNDO, FOF_NOERRORUI, FOF_NOCONFIRMATION, FOF_SILENT, FO_DELETE,
+        SEE_MASK_INVOKEIDLIST, SHFILEINFOW, SHFILEOPSTRUCTW, SHELLEXECUTEINFOW, SHGFI_ICON,
+        SHGFI_LARGEICON,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         BringWindowToTop, DestroyIcon, GetClientRect, GetCursorPos, GetIconInfo,
@@ -442,56 +453,84 @@ mod platform {
         Some(out)
     }
 
-    fn set_clipboard_bytes(format: u32, bytes: &[u8]) -> Result<(), String> {
-        unsafe {
-            let mut opened = false;
-            for _ in 0..8 {
-                if OpenClipboard(ptr::null_mut()) != 0 {
-                    opened = true;
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(15));
+    const CF_UNICODETEXT: u32 = 13;
+    const CF_HDROP: u32 = 15;
+    const DROPEFFECT_COPY: u32 = 1;
+    const DROPEFFECT_MOVE: u32 = 2;
+
+    fn wide_null(text: &str) -> Vec<u16> {
+        OsStr::new(text).encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    unsafe fn open_clipboard_retry() -> Result<(), String> {
+        for _ in 0..25 {
+            if OpenClipboard(ptr::null_mut()) != 0 {
+                return Ok(());
             }
-            if !opened {
-                return Err("Clipboard is busy".into());
-            }
-            let _ = EmptyClipboard();
-            let handle = GlobalAlloc(GMEM_MOVEABLE, bytes.len());
-            if handle.is_null() {
-                CloseClipboard();
-                return Err("Could not allocate clipboard memory".into());
-            }
-            let ptr = GlobalLock(handle) as *mut u8;
-            if ptr.is_null() {
-                GlobalFree(handle);
-                CloseClipboard();
-                return Err("Could not lock clipboard memory".into());
-            }
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+        Err("The clipboard is busy. Try again.".into())
+    }
+
+    unsafe fn write_clipboard_entry(format: u32, bytes: &[u8]) -> Result<(), String> {
+        let handle = GlobalAlloc(GMEM_MOVEABLE, bytes.len().max(1));
+        if handle.is_null() {
+            return Err("Could not allocate clipboard memory.".into());
+        }
+        let ptr = GlobalLock(handle) as *mut u8;
+        if ptr.is_null() {
+            GlobalFree(handle);
+            return Err("Could not lock clipboard memory.".into());
+        }
+        if !bytes.is_empty() {
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
-            GlobalUnlock(handle);
-            if SetClipboardData(format, handle as *mut std::ffi::c_void).is_null() {
-                GlobalFree(handle);
-                CloseClipboard();
-                return Err("Could not write to clipboard".into());
-            }
+        }
+        GlobalUnlock(handle);
+        if SetClipboardData(format, handle).is_null() {
+            GlobalFree(handle);
+            return Err("Could not write to the clipboard.".into());
+        }
+        Ok(())
+    }
+
+    fn write_clipboard_entries(entries: &[(u32, Vec<u8>)]) -> Result<(), String> {
+        unsafe {
+            open_clipboard_retry()?;
+            let result = (|| -> Result<(), String> {
+                let _ = EmptyClipboard();
+                for (format, bytes) in entries {
+                    write_clipboard_entry(*format, bytes)?;
+                }
+                Ok(())
+            })();
             CloseClipboard();
-            Ok(())
+            result
         }
     }
 
     pub fn copy_text_to_clipboard(text: &str) -> Result<(), String> {
-        let mut units: Vec<u16> = OsStr::new(text).encode_wide().collect();
-        units.push(0);
+        let units = wide_null(text);
         let bytes = unsafe {
-            std::slice::from_raw_parts(units.as_ptr() as *const u8, units.len() * 2)
+            std::slice::from_raw_parts(units.as_ptr() as *const u8, units.len() * 2).to_vec()
         };
-        // CF_UNICODETEXT = 13
-        set_clipboard_bytes(13, bytes)
+        write_clipboard_entries(&[(CF_UNICODETEXT, bytes)])
     }
 
-    pub fn copy_file_to_clipboard(path: &str) -> Result<(), String> {
-        let mut units: Vec<u16> = OsStr::new(path).encode_wide().collect();
-        units.push(0);
+    /// Put one or more file references on the clipboard as `CF_HDROP` with the
+    /// Explorer "Preferred DropEffect" value so paste into Explorer copies or
+    /// moves the items exactly like Explorer's own Ctrl+C / Ctrl+X.
+    pub fn copy_files_to_clipboard(paths: &[String], cut: bool) -> Result<(), String> {
+        if paths.is_empty() {
+            return Err("There are no items to copy.".into());
+        }
+        let mut units: Vec<u16> = Vec::new();
+        for path in paths {
+            if path.is_empty() || path.contains('\0') {
+                return Err("The item path is not valid.".into());
+            }
+            units.extend(OsStr::new(path).encode_wide());
+            units.push(0);
+        }
         units.push(0);
         let header_size = 20usize; // sizeof(DROPFILES)
         let mut bytes = vec![0u8; header_size + units.len() * 2];
@@ -508,8 +547,161 @@ mod platform {
                 units.len() * 2,
             );
         }
-        // CF_HDROP = 15
-        set_clipboard_bytes(15, &bytes)
+        let effect_name = wide_null("Preferred DropEffect");
+        let effect_format = unsafe { RegisterClipboardFormatW(effect_name.as_ptr()) };
+        let effect = if cut { DROPEFFECT_MOVE } else { DROPEFFECT_COPY };
+        let mut entries = vec![(CF_HDROP, bytes)];
+        if effect_format != 0 {
+            entries.push((effect_format, effect.to_le_bytes().to_vec()));
+        }
+        write_clipboard_entries(&entries)
+    }
+
+    /// Read file references and the cut/copy effect from the Windows clipboard.
+    pub fn read_clipboard_files() -> Result<ClipboardFiles, String> {
+        unsafe {
+            if IsClipboardFormatAvailable(CF_HDROP) == 0 {
+                return Ok(ClipboardFiles::default());
+            }
+            open_clipboard_retry()?;
+            let result = (|| -> Result<ClipboardFiles, String> {
+                let handle = GetClipboardData(CF_HDROP);
+                if handle.is_null() {
+                    return Err("Could not read the clipboard.".into());
+                }
+                let ptr = GlobalLock(handle) as *const u8;
+                if ptr.is_null() {
+                    return Err("Could not lock the clipboard.".into());
+                }
+                let size = GlobalSize(handle);
+                let bytes = std::slice::from_raw_parts(ptr, size).to_vec();
+                GlobalUnlock(handle);
+                if bytes.len() < 20 {
+                    return Err("The clipboard file list is not valid.".into());
+                }
+                let read_u32 = |offset: usize| {
+                    u32::from_le_bytes([
+                        bytes[offset],
+                        bytes[offset + 1],
+                        bytes[offset + 2],
+                        bytes[offset + 3],
+                    ])
+                };
+                let p_files = read_u32(0) as usize;
+                let f_wide = read_u32(16) as i32;
+                if f_wide == 0 || p_files < 20 || p_files >= bytes.len() {
+                    return Err("The clipboard file list is not in Unicode format.".into());
+                }
+                let units_len = (bytes.len() - p_files) / 2;
+                let mut units = Vec::with_capacity(units_len);
+                for chunk in bytes[p_files..].chunks_exact(2) {
+                    units.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+                }
+                let mut paths: Vec<std::path::PathBuf> = Vec::new();
+                let mut current: Vec<u16> = Vec::new();
+                for unit in units {
+                    if unit == 0 {
+                        if current.is_empty() {
+                            break;
+                        }
+                        let os = OsString::from_wide(&current);
+                        paths.push(std::path::PathBuf::from(os));
+                        current.clear();
+                    } else {
+                        current.push(unit);
+                    }
+                }
+                let mut cut = false;
+                let effect_name = wide_null("Preferred DropEffect");
+                let effect_format = RegisterClipboardFormatW(effect_name.as_ptr());
+                if effect_format != 0 && IsClipboardFormatAvailable(effect_format) != 0 {
+                    let effect = GetClipboardData(effect_format);
+                    if !effect.is_null() {
+                        let effect_ptr = GlobalLock(effect) as *const u8;
+                        if !effect_ptr.is_null() {
+                            let effect_size = GlobalSize(effect);
+                            if effect_size >= 4 {
+                                let slice = std::slice::from_raw_parts(effect_ptr, 4);
+                                let value = u32::from_le_bytes([
+                                    slice[0], slice[1], slice[2], slice[3],
+                                ]);
+                                cut = (value & DROPEFFECT_MOVE) != 0;
+                            }
+                            GlobalUnlock(effect);
+                        }
+                    }
+                }
+                Ok(ClipboardFiles { paths, cut })
+            })();
+            CloseClipboard();
+            result
+        }
+    }
+
+    /// Open the native Windows properties dialog for a file or folder.
+    pub fn show_properties(path: &str) -> Result<(), String> {
+        let verb = wide_null("properties");
+        let file = wide_null(path);
+        let mut info: SHELLEXECUTEINFOW = unsafe { zeroed() };
+        info.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+        info.fMask = SEE_MASK_INVOKEIDLIST;
+        info.lpVerb = verb.as_ptr();
+        info.lpFile = file.as_ptr();
+        info.nShow = SW_SHOWNORMAL;
+        let ok = unsafe { ShellExecuteExW(&mut info) };
+        if ok != 0 {
+            Ok(())
+        } else {
+            Err(format!(
+                "Windows could not show properties ({}).",
+                std::io::Error::last_os_error()
+            ))
+        }
+    }
+
+    /// Show the native Windows "Open with" application picker for a file.
+    pub fn open_with(path: &str) -> Result<(), String> {
+        use std::process::Command;
+        let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        let helper = std::path::Path::new(&system_root)
+            .join("System32")
+            .join("OpenWith.exe");
+        if helper.is_file() {
+            Command::new(helper)
+                .arg(path)
+                .spawn()
+                .map(|_| ())
+                .map_err(|e| format!("Could not open the Open with dialog: {e}"))
+        } else {
+            let dir = std::path::Path::new(path)
+                .parent()
+                .map(|p| p.to_string_lossy().to_string());
+            shell_execute(Some("openas"), path, None, dir.as_deref())
+                .map_err(|e| format!("Could not open the Open with dialog: {e}"))
+        }
+    }
+
+    /// Open a terminal in the given directory. Windows Terminal is preferred;
+    /// Windows PowerShell is the fallback. No shell command string is built.
+    pub fn open_terminal(directory: &str) -> Result<(), String> {
+        use std::process::Command;
+        if !std::path::Path::new(directory).is_dir() {
+            return Err("The folder is no longer on disk.".into());
+        }
+        if Command::new("wt.exe")
+            .arg("-d")
+            .arg(directory)
+            .spawn()
+            .is_ok()
+        {
+            return Ok(());
+        }
+        Command::new("powershell.exe")
+            .arg("-NoExit")
+            .current_dir(directory)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Could not open a terminal: {e}"))
     }
 
     /// Move a file or folder to the Recycle Bin without a shell prompt.
@@ -607,8 +799,8 @@ mod app_support;
 
 #[cfg(target_os = "windows")]
 pub use app_support::{
-    expand_env_vars, extract_icon_from_source, file_company_name, launch_application,
-    read_shortcut, start_menu_dirs, ComGuard, StartMenuDir,
+    create_shortcut, expand_env_vars, extract_icon_from_source, file_company_name,
+    launch_application, read_shortcut, start_menu_dirs, ComGuard, StartMenuDir,
 };
 
 #[cfg(test)]
@@ -619,9 +811,9 @@ pub use app_support::{
 
 #[cfg(target_os = "windows")]
 pub use platform::{
-    activate, apply_rounded_region, client_insets, copy_file_to_clipboard, copy_text_to_clipboard,
-    display_for_window, display_under_cursor, extract_icon_png, hide_from_taskbar,
-    lower_thread_priority, pick_folder_dialog,
-    prefer_round_corners, recycle_path, reveal_in_explorer, shell_open, strip_native_caption,
-    take_hbitmap_rgba,
+    activate, apply_rounded_region, client_insets, copy_files_to_clipboard,
+    copy_text_to_clipboard, display_for_window, display_under_cursor, extract_icon_png,
+    hide_from_taskbar, lower_thread_priority, open_terminal, open_with, pick_folder_dialog,
+    prefer_round_corners, read_clipboard_files, recycle_path, reveal_in_explorer, shell_open,
+    show_properties, strip_native_caption, take_hbitmap_rgba,
 };
