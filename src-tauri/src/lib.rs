@@ -84,6 +84,7 @@ pub fn run() {
             commands::copy_text,
             commands::frontend_ready,
             commands::search::search_local,
+            commands::search::duplicates_scan,
             commands::indexing::index_status,
             commands::indexing::get_settings,
             commands::indexing::pick_folder,

@@ -2,7 +2,7 @@
 
 use rusqlite::Connection;
 
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 pub const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -68,7 +68,9 @@ CREATE TABLE IF NOT EXISTS files (
     category TEXT NOT NULL,
     modified INTEGER NOT NULL DEFAULT 0,
     size INTEGER NOT NULL DEFAULT 0,
-    indexed_at INTEGER NOT NULL
+    indexed_at INTEGER NOT NULL,
+    created INTEGER NOT NULL DEFAULT 0,
+    hidden INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS files_root_idx ON files(root_id);
@@ -133,6 +135,16 @@ END;
 CREATE TRIGGER IF NOT EXISTS files_content_ad AFTER DELETE ON files BEGIN
     DELETE FROM file_content WHERE file_id = old.id;
 END;
+
+CREATE TABLE IF NOT EXISTS file_hashes (
+    file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+    size INTEGER NOT NULL,
+    modified INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    hashed_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS file_hashes_sha_idx ON file_hashes(sha256);
 
 CREATE TABLE IF NOT EXISTS usage (
     item_key TEXT PRIMARY KEY,
@@ -234,6 +246,7 @@ pub fn init(conn: &Connection) -> rusqlite::Result<()> {
     // Version 4 extends the application catalog additively. Existing rows and
     // the file/content indexes are kept and the old catalog is backfilled so
     // it stays usable until the background discovery replaces it.
+    ensure_file_columns(conn)?;
     let added_app_columns = ensure_app_columns(conn)?;
     if added_app_columns || matches!(previous, Some(v) if v < 4) {
         backfill_app_columns(conn)?;
@@ -278,6 +291,24 @@ fn ensure_column(
         conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"))?;
     }
     Ok(!exists)
+}
+
+/// Milestone 10 additive file metadata: creation time and hidden attribute.
+/// Existing rows are kept; `created` is backfilled from `modified` once so
+/// creation-date searches work before the next background rescan.
+fn ensure_file_columns(conn: &Connection) -> rusqlite::Result<bool> {
+    let added_created = ensure_column(conn, "files", "created", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column(conn, "files", "hidden", "INTEGER NOT NULL DEFAULT 0")?;
+    if added_created {
+        conn.execute("UPDATE files SET created = modified WHERE created = 0", [])?;
+    }
+    if added_created {
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS files_created_idx ON files(created DESC);
+             CREATE INDEX IF NOT EXISTS files_size_idx ON files(size);",
+        )?;
+    }
+    Ok(added_created)
 }
 
 fn ensure_app_columns(conn: &Connection) -> rusqlite::Result<bool> {

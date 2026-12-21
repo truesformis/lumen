@@ -1,6 +1,8 @@
 //! Search engine: query parsing, candidate retrieval and ranking.
 
 pub mod aliases;
+pub mod dates;
+pub mod duplicates;
 pub mod engine;
 pub mod query_parser;
 pub mod ranking;
@@ -29,4 +31,15 @@ pub struct SearchResultItem {
     pub match_source: Option<String>,
     /// Short plain-text excerpt around the body match (content matches only).
     pub excerpt: Option<String>,
+    /// File size in bytes (files only).
+    pub size: Option<i64>,
+    /// Last modification time, Unix seconds (files and folders).
+    pub modified: Option<i64>,
+    /// Creation time, Unix seconds (files and folders).
+    pub created: Option<i64>,
+    /// Whether the file has the Windows hidden attribute.
+    pub hidden: bool,
+    /// Why the result matched: exact, prefix, token, name, folder, content,
+    /// filter or application.
+    pub match_reason: Option<String>,
 }

@@ -746,3 +746,30 @@ fn migration_from_version_two_keeps_index_and_schedules_backfill() {
     assert_eq!(hit.match_source.as_deref(), Some("content"));
     assert_fts_integrity(fx.db());
 }
+
+
+#[test]
+fn natural_language_content_filter_and_metadata() {
+    let fx = Fixture::new("nl-content");
+    fx.write(
+        "biodiversity-notes.txt",
+        "Le foreste proteggono la biodiversità e regolano il clima locale.".as_bytes(),
+    );
+    fx.write("unrelated.txt", b"An unrelated file about mountains.");
+    fx.index();
+    let results = fx.search("Documenti che contengono la parola biodiversità");
+    assert_eq!(results.len(), 1, "results: {results:?}");
+    let hit = &results[0];
+    assert_eq!(hit.title, "biodiversity-notes.txt");
+    assert_eq!(hit.match_source.as_deref(), Some("content"));
+    assert_eq!(hit.match_reason.as_deref(), Some("content"));
+    assert!(hit.excerpt.as_deref().unwrap().contains("biodiversità"));
+    assert!(fx.search("zebra").is_empty());
+    // Explicit content filter with a name term keeps the content-only rule.
+    let mixed = fx.search("content:biodiversity unrelated");
+    assert!(mixed.is_empty(), "unexpected: {mixed:?}");
+    // NL folder/filter applies to content results too.
+    let none = fx.search("Documenti che contengono la parola biodiversità size:>10gb");
+    assert!(none.is_empty());
+    assert_fts_integrity(fx.db());
+}

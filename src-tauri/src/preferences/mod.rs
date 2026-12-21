@@ -25,6 +25,12 @@ pub const KEY_EXCLUDED_TYPES: &str = "search.excluded_types";
 pub const KEY_RANK_USAGE: &str = "search.ranking_usage";
 pub const KEY_RANK_RECENCY: &str = "search.ranking_recency";
 pub const KEY_RANK_FUZZY: &str = "search.ranking_fuzzy";
+pub const KEY_DUPLICATE_EXCLUDES: &str = "search.duplicate_excludes";
+pub const KEY_DUPLICATE_MAX_MB: &str = "search.duplicate_max_file_mb";
+pub const DUPLICATE_MAX_MB_MIN: u32 = 1;
+pub const DUPLICATE_MAX_MB_MAX: u32 = 1024;
+pub const DUPLICATE_MAX_MB_DEFAULT: u32 = 1024;
+const MAX_DUPLICATE_EXCLUDES: usize = 32;
 
 pub const RESULT_LIMIT_MIN: u32 = 5;
 pub const RESULT_LIMIT_MAX: u32 = 40;
@@ -68,6 +74,10 @@ pub struct SearchSettings {
     pub ranking_usage: bool,
     pub ranking_recency: bool,
     pub ranking_fuzzy: bool,
+    /// Absolute folder prefixes skipped by the duplicate finder.
+    pub duplicate_excludes: Vec<String>,
+    /// Files larger than this many MiB are never hashed (1..=1024).
+    pub duplicate_max_file_mb: u32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -100,6 +110,8 @@ pub struct SearchPatch {
     pub ranking_usage: Option<bool>,
     pub ranking_recency: Option<bool>,
     pub ranking_fuzzy: Option<bool>,
+    pub duplicate_excludes: Option<Vec<String>>,
+    pub duplicate_max_file_mb: Option<u32>,
 }
 
 // ---------------------------------------------------------------------------
@@ -222,7 +234,42 @@ pub fn load_search(conn: &Connection) -> SearchSettings {
         ranking_usage: settings::get_bool(conn, KEY_RANK_USAGE, true),
         ranking_recency: settings::get_bool(conn, KEY_RANK_RECENCY, true),
         ranking_fuzzy: settings::get_bool(conn, KEY_RANK_FUZZY, true),
+        duplicate_excludes: parse_duplicate_excludes(settings::get(conn, KEY_DUPLICATE_EXCLUDES)),
+        duplicate_max_file_mb: settings::get_i64(
+            conn,
+            KEY_DUPLICATE_MAX_MB,
+            DUPLICATE_MAX_MB_DEFAULT as i64,
+        )
+        .clamp(DUPLICATE_MAX_MB_MIN as i64, DUPLICATE_MAX_MB_MAX as i64) as u32,
     }
+}
+
+pub fn normalize_duplicate_excludes(list: &[String]) -> Result<Vec<String>, String> {
+    if list.len() > MAX_DUPLICATE_EXCLUDES {
+        return Err("Too many duplicate-exclusion folders.".into());
+    }
+    let mut out: Vec<String> = Vec::new();
+    for raw in list {
+        let trimmed = raw.trim().trim_end_matches(['\\', '/']).to_string();
+        if trimmed.len() < 3 || trimmed.len() > 500 || trimmed.contains(['\n', '\r', '\0']) {
+            return Err("Enter a valid absolute folder path.".into());
+        }
+        if !out.iter().any(|p| p.eq_ignore_ascii_case(&trimmed)) {
+            out.push(trimmed);
+        }
+    }
+    out.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()));
+    Ok(out)
+}
+
+fn parse_duplicate_excludes(raw: Option<String>) -> Vec<String> {
+    let Some(text) = raw else {
+        return Vec::new();
+    };
+    serde_json::from_str::<Vec<String>>(&text)
+        .ok()
+        .and_then(|list| normalize_duplicate_excludes(&list).ok())
+        .unwrap_or_default()
 }
 
 pub fn load_search_from_db(db: &Database) -> SearchSettings {
@@ -246,6 +293,22 @@ pub fn save_search(conn: &Connection, value: &SearchSettings) -> Result<(), Stri
     settings::set_bool(conn, KEY_RANK_USAGE, value.ranking_usage)?;
     settings::set_bool(conn, KEY_RANK_RECENCY, value.ranking_recency)?;
     settings::set_bool(conn, KEY_RANK_FUZZY, value.ranking_fuzzy)?;
+    if !(DUPLICATE_MAX_MB_MIN..=DUPLICATE_MAX_MB_MAX).contains(&value.duplicate_max_file_mb) {
+        return Err(format!(
+            "The duplicate size limit must be between {DUPLICATE_MAX_MB_MIN} and {DUPLICATE_MAX_MB_MAX} MiB."
+        ));
+    }
+    let duplicate_excludes = normalize_duplicate_excludes(&value.duplicate_excludes)?;
+    settings::set(
+        conn,
+        KEY_DUPLICATE_EXCLUDES,
+        &serde_json::to_string(&duplicate_excludes).map_err(|e| e.to_string())?,
+    )?;
+    settings::set_i64(
+        conn,
+        KEY_DUPLICATE_MAX_MB,
+        value.duplicate_max_file_mb as i64,
+    )?;
     Ok(())
 }
 
@@ -422,6 +485,8 @@ mod tests {
             ranking_usage: true,
             ranking_recency: true,
             ranking_fuzzy: true,
+            duplicate_excludes: Vec::new(),
+            duplicate_max_file_mb: 1024,
         };
         assert!(save_search(&conn, &invalid).is_err());
     }

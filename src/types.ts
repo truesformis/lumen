@@ -107,6 +107,16 @@ export interface SearchResult {
   excerpt?: string | null;
   /** True when the result matched inside the document, not its name. */
   contentMatch?: boolean;
+  /** File size in bytes (files only). */
+  size?: number | null;
+  /** Last modification time, Unix seconds. */
+  modified?: number | null;
+  /** Creation time, Unix seconds. */
+  created?: number | null;
+  /** Windows hidden attribute. */
+  hidden?: boolean;
+  /** Why the result matched (exact, prefix, token, name, folder, content, filter). */
+  matchReason?: string | null;
   /** Calculator, conversion and currency results. */
   smart?: SmartInfo | null;
   /** Live web results: favicon and optional thumbnail. */
@@ -222,6 +232,12 @@ export interface BackendSearchItem {
   matchSource: string | null;
   /** Short plain-text excerpt around the matched terms. */
   excerpt: string | null;
+  size: number | null;
+  modified: number | null;
+  created: number | null;
+  hidden: boolean;
+  /** exact | prefix | token | name | folder | content | filter | application */
+  matchReason: string | null;
 }
 
 export interface ToastMessage {
@@ -426,6 +442,32 @@ export interface SearchSettings {
   rankingUsage: boolean;
   rankingRecency: boolean;
   rankingFuzzy: boolean;
+  duplicateExcludes: string[];
+  duplicateMaxFileMb: number;
+}
+
+export interface DuplicateFile {
+  path: string;
+  name: string;
+  size: number;
+  modified: number;
+}
+
+export interface DuplicateGroup {
+  hash: string;
+  size: number;
+  files: DuplicateFile[];
+  wastedBytes: number;
+}
+
+export interface DuplicateScanResult {
+  groups: DuplicateGroup[];
+  scannedFiles: number;
+  hashedFiles: number;
+  cacheHits: number;
+  skippedLarge: number;
+  skippedInaccessible: number;
+  truncated: boolean;
 }
 
 export interface SettingsOverview {
@@ -452,6 +494,8 @@ export interface SearchPatch {
   rankingUsage?: boolean;
   rankingRecency?: boolean;
   rankingFuzzy?: boolean;
+  duplicateExcludes?: string[];
+  duplicateMaxFileMb?: number;
 }
 
 export interface LocalizedText {

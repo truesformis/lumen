@@ -7,7 +7,9 @@ import {
   appSettingsUpdateSearch,
   cancelIndexing,
   clearUsageHistory,
+  duplicatesScan,
   getSettings,
+  openFileLocation,
   pickFolder,
   rebuildIndex,
   reindexNow,
@@ -15,6 +17,7 @@ import {
   removeRoot,
 } from "../../services/lumenService";
 import type {
+  DuplicateScanResult,
   IndexStatus,
   SearchPatch,
   SettingsOverview,
@@ -22,6 +25,7 @@ import type {
   ToastMessage,
 } from "../../types";
 import { formatIndexedCount, indexingSummary } from "../actions/useActions";
+import { formatBytes, formatDate } from "../quicklook/format";
 
 interface SearchSettingsTabProps {
   status: IndexStatus;
@@ -47,6 +51,10 @@ export function SearchSettingsTab({
   const [busy, setBusy] = useState<string | null>(null);
   const [exclusionInput, setExclusionInput] = useState("");
   const [typeInput, setTypeInput] = useState("");
+  const [duplicateInput, setDuplicateInput] = useState("");
+  const [duplicateResult, setDuplicateResult] = useState<DuplicateScanResult | null>(null);
+  const [duplicateBusy, setDuplicateBusy] = useState(false);
+  const [duplicateShowAll, setDuplicateShowAll] = useState(false);
   const searchBusy = useRef(false);
 
   const load = useCallback(async () => {
@@ -167,6 +175,68 @@ export function SearchSettingsTab({
     void patchSearch({
       excludedTypes: search.excludedTypes.filter((item) => item !== value),
     });
+  };
+
+  const handleAddDuplicateExclude = (event: FormEvent) => {
+    event.preventDefault();
+    const path = duplicateInput.trim();
+    if (!path || searchBusy.current) {
+      return;
+    }
+    setDuplicateInput("");
+    void patchSearch({
+      duplicateExcludes: [...search.duplicateExcludes, path],
+    });
+  };
+
+  const handleRemoveDuplicateExclude = (value: string) => {
+    void patchSearch({
+      duplicateExcludes: search.duplicateExcludes.filter((item) => item !== value),
+    });
+  };
+
+  const handleDuplicateScan = () => {
+    if (duplicateBusy) {
+      return;
+    }
+    setDuplicateBusy(true);
+    void duplicatesScan()
+      .then((result) => {
+        setDuplicateResult(result);
+        setDuplicateShowAll(false);
+        if (result.groups.length === 0) {
+          onToast("info", t("search.duplicatesEmpty"));
+        } else {
+          const fileCount = result.groups.reduce((total, group) => total + group.files.length, 0);
+          const reclaimable = result.groups.reduce((total, group) => total + group.wastedBytes, 0);
+          onToast(
+            "info",
+            t("search.duplicatesFound", {
+              groups: result.groups.length,
+              files: fileCount,
+              size: formatBytes(reclaimable),
+            }),
+          );
+        }
+      })
+      .catch((error) => {
+        console.error("Lumen: duplicates_scan failed", error);
+        onToast("warning", typeof error === "string" ? error : t("search.duplicatesScanFailed"));
+      })
+      .finally(() => setDuplicateBusy(false));
+  };
+
+  const handleOpenDuplicateLocation = (path: string) => {
+    void openFileLocation(path)
+      .then((outcome) => {
+        if (!outcome.ok) {
+          onToast("warning", outcome.message ?? t("search.duplicatesScanFailed"));
+        }
+      })
+      .catch((error) => {
+        console.error("Lumen: open_file_location failed", error);
+        onToast("warning", typeof error === "string" ? error : t("search.duplicatesScanFailed"));
+      });
   };
 
   const handleRebuild = () => {
@@ -446,6 +516,157 @@ export function SearchSettingsTab({
         <div className="settings-rowhint settings-rowhint--block">
           {t("search.rankingNote")}
         </div>
+      </section>
+
+      {/* Duplicate finder ------------------------------------------ */}
+      <section className="settings-section">
+        <div className="settings-section-title">
+          {t("search.duplicates")}
+          <button
+            type="button"
+            tabIndex={-1}
+            disabled={duplicateBusy}
+            className="settings-link"
+            onClick={handleDuplicateScan}
+          >
+            {duplicateBusy ? t("search.duplicatesScanning") : t("search.duplicatesScan")}
+          </button>
+        </div>
+        <div className="settings-rowhint settings-rowhint--block">
+          {t("search.duplicatesNote")}
+        </div>
+        <div className="settings-rowlabel settings-subheading">
+          {t("search.duplicatesExclude")}
+        </div>
+        <div className="settings-chips">
+          {search.duplicateExcludes.length === 0 && (
+            <div className="settings-empty">—</div>
+          )}
+          {search.duplicateExcludes.map((path) => (
+            <span key={path} className="settings-chip" title={path}>
+              {path}
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label={`Remove duplicate exclusion ${path}`}
+                title="Remove"
+                onClick={() => handleRemoveDuplicateExclude(path)}
+              >
+                ×
+              </button>
+            </span>
+          ))}
+        </div>
+        <form className="settings-add-form" onSubmit={handleAddDuplicateExclude}>
+          <input
+            className="settings-input"
+            value={duplicateInput}
+            placeholder={t("search.duplicatesExcludePlaceholder")}
+            aria-label={t("search.duplicatesExclude")}
+            spellCheck={false}
+            autoComplete="off"
+            onChange={(event) => setDuplicateInput(event.target.value)}
+          />
+          <button
+            type="submit"
+            tabIndex={-1}
+            disabled={!duplicateInput.trim()}
+            className="settings-button"
+          >
+            Add
+          </button>
+        </form>
+        <div className="settings-status-row">
+          <div className="min-w-0">
+            <div className="settings-rowlabel">{t("search.duplicatesMaxSize")}</div>
+            <div className="settings-rowhint">{t("search.duplicatesMaxSizeNote")}</div>
+          </div>
+          <select
+            className="settings-select"
+            value={search.duplicateMaxFileMb}
+            aria-label={t("search.duplicatesMaxSize")}
+            disabled={searchBusy.current}
+            onChange={(event) =>
+              void patchSearch({ duplicateMaxFileMb: Number(event.target.value) })
+            }
+          >
+            {[64, 128, 256, 512, 1024].map((value) => (
+              <option key={value} value={value}>
+                {value} MB
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="settings-rowhint settings-rowhint--block">
+          {t("search.duplicatesCacheNote")}
+        </div>
+        {duplicateResult && (
+          <div className="dup-results">
+            <div className="settings-rowhint settings-rowhint--block">
+              {duplicateResult.groups.length === 0
+                ? t("search.duplicatesEmpty")
+                : `${t("search.duplicatesResult", {
+                    count: duplicateResult.groups.reduce((total, group) => total + group.files.length, 0),
+                    size: formatBytes(
+                      duplicateResult.groups.reduce((total, group) => total + group.wastedBytes, 0),
+                    ),
+                  })} · ${duplicateResult.hashedFiles + duplicateResult.cacheHits} / ${duplicateResult.scannedFiles}`
+              }
+              {duplicateResult.truncated && (
+                <div className="dup-warning">{t("search.duplicatesTruncated")}</div>
+              )}
+              {duplicateResult.skippedInaccessible > 0 && (
+                <div className="dup-warning">
+                  {duplicateResult.skippedInaccessible} skipped
+                </div>
+              )}
+            </div>
+            {duplicateResult.groups.length > 25 && (
+              <button
+                type="button"
+                tabIndex={-1}
+                className="settings-link"
+                onClick={() => setDuplicateShowAll((value) => !value)}
+              >
+                {duplicateShowAll
+                  ? t("search.duplicatesShowFirst", { shown: 25, total: duplicateResult.groups.length })
+                  : t("search.duplicatesShowAll", { count: duplicateResult.groups.length })}
+              </button>
+            )}
+            {(duplicateShowAll ? duplicateResult.groups : duplicateResult.groups.slice(0, 25)).map((group) => (
+              <div key={group.hash} className="dup-group">
+                <div className="dup-group-head">
+                  <span className="settings-row-title">
+                    {group.files[0]?.name ?? group.hash.slice(0, 12)}
+                  </span>
+                  <span className="settings-count">
+                    {t("search.duplicatesWasted", { size: formatBytes(group.wastedBytes) })}
+                  </span>
+                </div>
+                {group.files.map((file) => (
+                  <div key={file.path} className="dup-file" title={file.path}>
+                    <div className="dup-file-main">
+                      <div className="settings-row-title truncate">{file.name}</div>
+                      <div className="settings-row-sub truncate">{file.path}</div>
+                    </div>
+                    <div className="dup-file-meta">
+                      <span>{formatBytes(file.size)}</span>
+                      <span>{formatDate(file.modified)}</span>
+                    </div>
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      className="settings-button"
+                      onClick={() => handleOpenDuplicateLocation(file.path)}
+                    >
+                      {t("search.duplicatesOpenLocation")}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ))}
+          </div>
+        )}
       </section>
 
       {/* History --------------------------------------------------- */}

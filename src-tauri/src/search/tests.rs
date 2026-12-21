@@ -46,6 +46,8 @@ fn file_record(root_id: i64, path: &str, size: i64, modified: i64) -> FileRecord
         category,
         modified,
         size,
+        created: modified,
+        hidden: false,
     }
 }
 
@@ -323,4 +325,109 @@ fn scanner_skips_excluded_directories_and_respects_cancel() {
     assert!(cancelled);
     assert!(records.len() < 4);
     let _ = std::fs::remove_dir_all(base);
+}
+
+
+#[test]
+fn natural_language_and_structured_filters_end_to_end() {
+    use super::dates;
+    let (db, dir) = temp_db("smart-search");
+    seed_catalog(&db);
+    let now = repository::now_secs();
+    let (_, y_end) = dates::yesterday_bounds(now);
+    let (lw_start, lw_end) = dates::last_week_bounds(now);
+    let last_week_mid = (lw_start + lw_end) / 2;
+    let mib = 1024 * 1024;
+    let mut records = vec![
+        file_record(0, r"C:\Users\test\Downloads\Recent Budget.pdf", 12 * mib, y_end - 60),
+        file_record(0, r"C:\Users\test\Pictures\Huge Photo.jpg", 12 * mib, now - 3_600),
+        file_record(0, r"C:\Users\test\Pictures\Small Photo.jpg", 1 * mib, now - 3_600),
+        file_record(0, r"C:\Users\test\Downloads\Tax Sheet.xlsx", 2 * mib, now - 7_200),
+        file_record(0, r"C:\Users\test\Videos\Old Clip.mp4", 3 * mib, dates::date_bounds(2025, 3, 1).0 + 3_600),
+    ];
+    records[3].created = last_week_mid;
+    let mut hidden = file_record(0, r"C:\Users\test\Documents\Secret Notes.txt", 1_000, now - 3_600);
+    hidden.hidden = true;
+    records.push(hidden);
+    let mut permit = file_record(0, r"C:\Users\test\Documents\New Permit.pdf", 400_000, dates::date_bounds(2026, 2, 1).0 + 3_600);
+    permit.created = dates::date_bounds(2025, 6, 15).0 + 3_600;
+    records.push(permit);
+    let downloads_id: i64 = {
+        let conn = db.writer();
+        conn.query_row("SELECT id FROM roots WHERE label = 'Downloads'", [], |r| r.get(0)).unwrap()
+    };
+    {
+        let conn = db.writer();
+        for rec in &mut records {
+            if rec.path.contains(r"\Downloads\") {
+                rec.root_id = downloads_id;
+            }
+            repository::upsert_file(&conn, rec).unwrap();
+        }
+    }
+    let titles_of = |q: &str| -> Vec<String> {
+        engine::search(&db, q).into_iter().map(|r| r.title).collect()
+    };
+    let results_of = |q: &str| engine::search(&db, q);
+
+    let nl_pdf = titles_of("PDFs modified yesterday");
+    assert!(nl_pdf.contains(&"Recent Budget.pdf".to_string()), "{nl_pdf:?}");
+    assert!(!nl_pdf.contains(&"New Permit.pdf".to_string()));
+    assert!(nl_pdf.iter().all(|t| t.ends_with(".pdf")));
+
+    let nl_img = titles_of("Immagini più grandi di 10 MB");
+    assert!(nl_img.contains(&"Huge Photo.jpg".to_string()), "{nl_img:?}");
+    assert!(!nl_img.contains(&"Small Photo.jpg".to_string()));
+
+    let nl_excel = titles_of("Excel files in Downloads");
+    assert!(nl_excel.contains(&"Tax Sheet.xlsx".to_string()), "{nl_excel:?}");
+    assert!(!nl_excel.iter().any(|t| t.ends_with(".docx")));
+
+    let nl_video = titles_of("Videos from 2025");
+    assert!(nl_video.contains(&"Old Clip.mp4".to_string()), "{nl_video:?}");
+    assert!(!nl_video.contains(&"Vacation.mp4".to_string()));
+
+    let nl_created = titles_of("Documenti creati la settimana scorsa");
+    assert!(nl_created.contains(&"Tax Sheet.xlsx".to_string()), "{nl_created:?}");
+    assert!(!nl_created.contains(&"Recent Budget.pdf".to_string()));
+
+    let nl_recent = titles_of("Files modified in the last 7 days");
+    assert!(nl_recent.contains(&"Huge Photo.jpg".to_string()), "{nl_recent:?}");
+    assert!(!nl_recent.contains(&"Old Clip.mp4".to_string()));
+
+    let after = titles_of("PDF modified after 2026-01-01");
+    assert!(after.contains(&"New Permit.pdf".to_string()), "{after:?}");
+    assert!(!after.contains(&"Biology Notes.pdf".to_string()));
+
+    let created_day = titles_of("created:2025-06-15");
+    assert!(created_day.contains(&"New Permit.pdf".to_string()), "{created_day:?}");
+
+    let between = titles_of("size:2mb..5mb");
+    assert!(between.contains(&"Tax Sheet.xlsx".to_string()), "{between:?}");
+    assert!(!between.contains(&"Huge Photo.jpg".to_string()));
+
+    let hidden_only = titles_of("hidden:true");
+    assert_eq!(hidden_only, vec!["Secret Notes.txt".to_string()]);
+
+    let named = titles_of("name:budget");
+    assert_eq!(named, vec!["Recent Budget.pdf".to_string()]);
+
+    let sorted = results_of("size:>100kb sort:size");
+    let sizes: Vec<i64> = sorted.iter().filter_map(|r| r.size).collect();
+    assert!(sizes.windows(2).all(|w| w[0] >= w[1]), "{sizes:?}");
+
+    let pdf_result = results_of("Recent Budget")
+        .into_iter()
+        .find(|r| r.title == "Recent Budget.pdf")
+        .expect("exact pdf result");
+    assert_eq!(pdf_result.match_reason.as_deref(), Some("exact"));
+    assert_eq!(pdf_result.modified, Some(y_end - 60));
+    assert!(pdf_result.size.is_some());
+
+    let filter_result = results_of("PDF modified after 2026-01-01")
+        .into_iter()
+        .find(|r| r.title == "New Permit.pdf")
+        .expect("filter match");
+    assert_eq!(filter_result.match_reason.as_deref(), Some("filter"));
+    let _ = std::fs::remove_dir_all(dir);
 }

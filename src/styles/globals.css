@@ -3002,3 +3002,64 @@ html.browser-preview .lumen-panel {
   color: var(--text-secondary);
   font-size: 11px;
 }
+
+
+/* Smart Search 2.0: compact file metadata, match reasons, duplicate finder */
+.result-file-meta {
+  color: var(--text-tertiary);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.dup-results {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.dup-group {
+  border: 1px solid var(--separator);
+  border-radius: 9px;
+  padding: 7px 8px;
+  background: color-mix(in srgb, var(--surface-elevated, transparent) 55%, transparent);
+}
+
+.dup-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.dup-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 0;
+  border-top: 1px solid var(--separator);
+}
+
+.dup-file-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.dup-file-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+  flex-shrink: 0;
+  color: var(--text-tertiary);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.dup-warning {
+  color: var(--warning, var(--accent));
+  margin-top: 2px;
+}

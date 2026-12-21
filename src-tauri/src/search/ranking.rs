@@ -268,8 +268,13 @@ pub fn score_with_prefs(
         total += FILE_BASE;
     }
     total += usage_boost(input.usage_count, input.last_used, now, prefs);
-    if parsed.recent.is_some() || parsed.terms.is_empty() {
+    if parsed.recent.is_some() || parsed.terms.is_empty() || parsed.has_filters() {
         total += modified_boost(input.modified, now, prefs.recency);
+    }
+    // Deterministic file-type relevance/intent signal: when the query names
+    // file types, matching file candidates get a small uniform boost.
+    if !input.is_app && (!parsed.extensions.is_empty() || !parsed.categories.is_empty()) {
+        total += 2.0;
     }
     // Tiny tie-breaker preferring shorter names.
     total -= name.len() as f64 * 0.01;

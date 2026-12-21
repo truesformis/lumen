@@ -483,6 +483,8 @@ pub struct FileRecord {
     pub category: String,
     pub modified: i64,
     pub size: i64,
+    pub created: i64,
+    pub hidden: bool,
 }
 
 fn modified_secs(meta: &std::fs::Metadata) -> i64 {
@@ -491,6 +493,27 @@ fn modified_secs(meta: &std::fs::Metadata) -> i64 {
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+fn created_secs(meta: &std::fs::Metadata, fallback: i64) -> i64 {
+    meta.created()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(fallback)
+}
+
+fn hidden_flag(meta: &std::fs::Metadata) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::fs::MetadataExt;
+        (meta.file_attributes() & 0x2) != 0
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = meta;
+        false
+    }
 }
 
 pub fn record_from_path(root_id: i64, path: &Path, meta: &std::fs::Metadata) -> Option<FileRecord> {
@@ -516,6 +539,7 @@ pub fn record_from_path(root_id: i64, path: &Path, meta: &std::fs::Metadata) -> 
     } else {
         crate::search::query_parser::file_category(&ext).to_string()
     };
+    let modified = modified_secs(meta);
     Some(FileRecord {
         root_id,
         path: full,
@@ -524,29 +548,46 @@ pub fn record_from_path(root_id: i64, path: &Path, meta: &std::fs::Metadata) -> 
         ext,
         kind: if is_dir { "folder".into() } else { "file".into() },
         category,
-        modified: modified_secs(meta),
+        modified,
         size: if is_dir { 0 } else { meta.len().min(i64::MAX as u64) as i64 },
+        created: created_secs(meta, modified),
+        hidden: hidden_flag(meta),
     })
 }
 
 /// Insert or update one file, returning true when the row changed.
 pub fn upsert_file(conn: &Connection, rec: &FileRecord) -> Result<bool, String> {
-    let existing: Option<(i64, i64, String)> = conn
+    let existing: Option<(i64, i64, i64, String, i64, i64)> = conn
         .query_row(
-            "SELECT id, modified, kind FROM files WHERE path = ?1",
+            "SELECT id, modified, size, kind, created, hidden FROM files WHERE path = ?1",
             params![rec.path],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
         )
         .optional()
         .map_err(|e| e.to_string())?;
+    let hidden = if rec.hidden { 1i64 } else { 0 };
     match existing {
-        Some((id, modified, kind)) if modified == rec.modified && kind == rec.kind => {
-            // Touch size/name in case a file changed without a timestamp change.
+        Some((id, modified, size, kind, created, old_hidden))
+            if modified == rec.modified
+                && size == rec.size
+                && kind == rec.kind
+                && created == rec.created
+                && old_hidden == hidden =>
+        {
             let changed = conn
                 .execute(
                     "UPDATE files SET root_id=?1, name=?2, name_lower=?3, dir=?4, dir_lower=?5,
-                        ext=?6, category=?7, size=?8, modified=?9
-                     WHERE id=?10 AND (size != ?8 OR name != ?2 OR root_id != ?1)",
+                        ext=?6, category=?7, hidden=?8
+                     WHERE id=?9 AND (name != ?2 OR root_id != ?1 OR dir != ?4 OR ext != ?6)",
                     params![
                         rec.root_id,
                         rec.name,
@@ -555,19 +596,19 @@ pub fn upsert_file(conn: &Connection, rec: &FileRecord) -> Result<bool, String> 
                         rec.dir.to_lowercase(),
                         rec.ext,
                         rec.category,
-                        rec.size,
-                        rec.modified,
+                        hidden,
                         id
                     ],
                 )
                 .map_err(|e| e.to_string())?;
             Ok(changed > 0)
         }
-        Some((id, _, _)) => {
+        Some((id, modified, size, _, _, _)) => {
             conn.execute(
                 "UPDATE files SET root_id=?1, name=?2, name_lower=?3, dir=?4, dir_lower=?5,
-                    ext=?6, kind=?7, category=?8, modified=?9, size=?10, indexed_at=?11
-                 WHERE id=?12",
+                    ext=?6, kind=?7, category=?8, modified=?9, size=?10, indexed_at=?11,
+                    created=?12, hidden=?13
+                 WHERE id=?14",
                 params![
                     rec.root_id,
                     rec.name,
@@ -580,17 +621,22 @@ pub fn upsert_file(conn: &Connection, rec: &FileRecord) -> Result<bool, String> 
                     rec.modified,
                     rec.size,
                     now_secs(),
+                    rec.created,
+                    hidden,
                     id
                 ],
             )
             .map_err(|e| e.to_string())?;
+            if modified != rec.modified || size != rec.size {
+                let _ = conn.execute("DELETE FROM file_hashes WHERE file_id = ?1", params![id]);
+            }
             Ok(true)
         }
         None => {
             conn.execute(
                 "INSERT INTO files(root_id, path, name, name_lower, dir, dir_lower, ext, kind,
-                                   category, modified, size, indexed_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                                   category, modified, size, indexed_at, created, hidden)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                 params![
                     rec.root_id,
                     rec.path,
@@ -603,7 +649,9 @@ pub fn upsert_file(conn: &Connection, rec: &FileRecord) -> Result<bool, String> 
                     rec.category,
                     rec.modified,
                     rec.size,
-                    now_secs()
+                    now_secs(),
+                    rec.created,
+                    hidden
                 ],
             )
             .map_err(|e| e.to_string())?;
@@ -671,8 +719,9 @@ pub fn rename_file_path(conn: &Connection, old_path: &str, new_path: &str) -> Re
         }
         tx.execute(
             "UPDATE files SET path=?1, name=?2, name_lower=?3, dir=?4, dir_lower=?5,
-                ext=?6, kind=?7, category=?8, modified=?9, size=?10, indexed_at=?11
-             WHERE path=?12",
+                ext=?6, kind=?7, category=?8, modified=?9, size=?10, indexed_at=?11,
+                created=?12, hidden=?13
+             WHERE path=?14",
             params![
                 rec.path,
                 rec.name,
@@ -685,6 +734,8 @@ pub fn rename_file_path(conn: &Connection, old_path: &str, new_path: &str) -> Re
                 rec.modified,
                 rec.size,
                 now_secs(),
+                rec.created,
+                if rec.hidden { 1i64 } else { 0 },
                 old_path
             ],
         )
@@ -850,12 +901,14 @@ pub struct FileRow {
     pub category: String,
     pub modified: i64,
     pub size: i64,
+    pub created: i64,
+    pub hidden: bool,
 }
 
 pub fn load_root_files(conn: &Connection, root_id: i64) -> HashMap<String, FileRow> {
     let mut stmt = conn
         .prepare(
-            "SELECT id, path, name, dir, ext, kind, category, modified, size
+            "SELECT id, path, name, dir, ext, kind, category, modified, size, created, hidden
              FROM files WHERE root_id = ?1",
         )
         .unwrap();
@@ -871,6 +924,8 @@ pub fn load_root_files(conn: &Connection, root_id: i64) -> HashMap<String, FileR
                 category: r.get(6)?,
                 modified: r.get(7)?,
                 size: r.get(8)?,
+                created: r.get(9)?,
+                hidden: r.get::<_, i64>(10)? != 0,
             })
         })
         .unwrap();
@@ -903,6 +958,8 @@ pub fn apply_root_diff(
                     || old.dir != rec.dir
                     || old.ext != rec.ext
                     || old.category != rec.category
+                    || old.created != rec.created
+                    || old.hidden != rec.hidden
                 {
                     updated.push(rec);
                 }
@@ -955,13 +1012,14 @@ pub fn apply_root_diff(
     for rec in &added {
         tx.execute(
             "INSERT INTO files(root_id, path, name, name_lower, dir, dir_lower, ext, kind,
-                               category, modified, size, indexed_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                               category, modified, size, indexed_at, created, hidden)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
              ON CONFLICT(path) DO UPDATE SET
                root_id=excluded.root_id, name=excluded.name, name_lower=excluded.name_lower,
                dir=excluded.dir, dir_lower=excluded.dir_lower, ext=excluded.ext,
                kind=excluded.kind, category=excluded.category, modified=excluded.modified,
-               size=excluded.size, indexed_at=excluded.indexed_at",
+               size=excluded.size, indexed_at=excluded.indexed_at,
+               created=excluded.created, hidden=excluded.hidden",
             params![
                 rec.root_id,
                 rec.path,
@@ -974,7 +1032,9 @@ pub fn apply_root_diff(
                 rec.category,
                 rec.modified,
                 rec.size,
-                now
+                now,
+                rec.created,
+                if rec.hidden { 1i64 } else { 0 }
             ],
         )
         .map_err(|e| format!("insert file: {e}"))?;
@@ -982,8 +1042,9 @@ pub fn apply_root_diff(
     for rec in &updated {
         tx.execute(
             "UPDATE files SET root_id=?1, name=?2, name_lower=?3, dir=?4, dir_lower=?5,
-                ext=?6, category=?7, modified=?8, size=?9, indexed_at=?10
-             WHERE path=?11",
+                ext=?6, category=?7, modified=?8, size=?9, indexed_at=?10,
+                created=?11, hidden=?12
+             WHERE path=?13",
             params![
                 rec.root_id,
                 rec.name,
@@ -995,10 +1056,17 @@ pub fn apply_root_diff(
                 rec.modified,
                 rec.size,
                 now,
+                rec.created,
+                if rec.hidden { 1i64 } else { 0 },
                 rec.path
             ],
         )
         .map_err(|e| format!("update file: {e}"))?;
+        tx.execute(
+            "DELETE FROM file_hashes WHERE file_id IN (SELECT id FROM files WHERE path = ?1)",
+            params![rec.path],
+        )
+        .map_err(|e| format!("invalidate hash: {e}"))?;
     }
     for old in &removed {
         tx.execute("DELETE FROM files WHERE id = ?1", params![old.id])
@@ -1007,8 +1075,9 @@ pub fn apply_root_diff(
     for (old, new) in &renames {
         tx.execute(
             "UPDATE files SET path=?1, name=?2, name_lower=?3, dir=?4, dir_lower=?5,
-                ext=?6, category=?7, modified=?8, size=?9, indexed_at=?10
-             WHERE id=?11",
+                ext=?6, category=?7, modified=?8, size=?9, indexed_at=?10,
+                created=?11, hidden=?12
+             WHERE id=?13",
             params![
                 new.path,
                 new.name,
@@ -1020,6 +1089,8 @@ pub fn apply_root_diff(
                 new.modified,
                 new.size,
                 now,
+                new.created,
+                if new.hidden { 1i64 } else { 0 },
                 old.id
             ],
         )
@@ -1163,4 +1234,44 @@ pub fn usage_items(conn: &Connection, kinds: &[&str], limit: i64) -> Vec<UsageRo
     out.sort_by(|a, b| b.last_used.cmp(&a.last_used));
     out.truncate(limit.max(0) as usize);
     out
+}
+
+
+// ------------------------------------------------------------- file hashes --
+
+/// Cached SHA-256 for a path, only when the cached size and modification time
+/// still match the values observed on disk.
+pub fn get_file_hash(conn: &Connection, path: &str, size: i64, modified: i64) -> Option<String> {
+    conn.query_row(
+        "SELECT h.sha256 FROM file_hashes h JOIN files f ON f.id = h.file_id
+         WHERE f.path = ?1 AND h.size = ?2 AND h.modified = ?3",
+        params![path, size, modified],
+        |r| r.get(0),
+    )
+    .optional()
+    .ok()
+    .flatten()
+}
+
+/// Store or refresh the SHA-256 cache entry for an indexed path. Returns an
+/// error when the path is not in the index (nothing is cached for unknown
+/// files).
+pub fn put_file_hash(
+    conn: &Connection,
+    path: &str,
+    size: i64,
+    modified: i64,
+    sha256: &str,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO file_hashes(file_id, size, modified, sha256, hashed_at)
+         SELECT id, ?2, ?3, ?4, ?5 FROM files WHERE path = ?1
+         ON CONFLICT(file_id) DO UPDATE SET
+            size = excluded.size,
+            modified = excluded.modified,
+            sha256 = excluded.sha256,
+            hashed_at = excluded.hashed_at",
+        params![path, size, modified, sha256, now_secs()],
+    )?;
+    Ok(())
 }

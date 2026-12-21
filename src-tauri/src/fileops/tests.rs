@@ -147,6 +147,8 @@ fn invalid_paths_traversal_and_indexed_root_protection() {
             category: "folder".into(),
             modified: repository::now_secs(),
             size: 0,
+            created: repository::now_secs(),
+            hidden: false,
         };
         repository::upsert_file(&conn, &rec).unwrap();
     }

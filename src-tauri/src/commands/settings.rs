@@ -184,6 +184,12 @@ pub fn app_settings_update_search(
     if let Some(value) = patch.ranking_fuzzy {
         next.ranking_fuzzy = value;
     }
+    if let Some(value) = patch.duplicate_excludes {
+        next.duplicate_excludes = preferences::normalize_duplicate_excludes(&value)?;
+    }
+    if let Some(value) = patch.duplicate_max_file_mb {
+        next.duplicate_max_file_mb = value;
+    }
     {
         let conn = db.writer();
         preferences::save_search(&conn, &next)?;

@@ -6,7 +6,7 @@ use base64::Engine as _;
 use rusqlite::types::Value;
 use rusqlite::{params, params_from_iter, Connection};
 
-use super::query_parser::{folder_alias, parse, ParsedQuery, RecentKind};
+use super::query_parser::{folder_alias, parse_cached, ParsedQuery, RecentKind, SortMode};
 use super::ranking::{self, AppScoreInput, RankingPrefs, ScoreInput};
 use super::SearchResultItem;
 use crate::database::repository::{self, AppRow, FileRow};
@@ -92,6 +92,11 @@ fn app_item(app: &AppRow, score: f64) -> (f64, SearchResultItem) {
             path: location,
             match_source: None,
             excerpt: None,
+            size: None,
+            modified: None,
+            created: None,
+            hidden: false,
+            match_reason: Some("application".into()),
         },
     )
 }
@@ -102,6 +107,7 @@ struct FileCandidate {
     score: f64,
     match_source: Option<&'static str>,
     excerpt: Option<String>,
+    match_reason: String,
 }
 
 fn file_item(
@@ -139,6 +145,11 @@ fn file_item(
         path: Some(row.path.clone()),
         match_source: match_source.map(str::to_string),
         excerpt,
+        size: if is_dir { None } else { Some(row.size) },
+        modified: Some(row.modified),
+        created: Some(row.created),
+        hidden: row.hidden,
+        match_reason: None,
     }
 }
 
@@ -213,6 +224,41 @@ fn append_metadata_filters(
             params_vec.push(Value::Text(pattern));
         }
     }
+    if let Some(name) = &parsed.name_filter {
+        let pattern = format!("%{}%", escape_like(&name.to_lowercase()));
+        sql.push_str(" AND name_lower LIKE ? ESCAPE '\\'");
+        params_vec.push(Value::Text(pattern));
+    }
+    if let Some(hidden) = parsed.hidden {
+        sql.push_str(if hidden { " AND hidden = 1" } else { " AND hidden = 0" });
+    }
+    if parsed.size_min.is_some() || parsed.size_max.is_some() {
+        sql.push_str(" AND kind = 'file'");
+    }
+    if let Some(min) = parsed.size_min {
+        sql.push_str(" AND size >= ?");
+        params_vec.push(Value::Integer(min));
+    }
+    if let Some(max) = parsed.size_max {
+        sql.push_str(" AND size <= ?");
+        params_vec.push(Value::Integer(max));
+    }
+    if let Some(after) = parsed.modified_after {
+        sql.push_str(" AND modified >= ?");
+        params_vec.push(Value::Integer(after));
+    }
+    if let Some(before) = parsed.modified_before {
+        sql.push_str(" AND modified < ?");
+        params_vec.push(Value::Integer(before));
+    }
+    if let Some(after) = parsed.created_after {
+        sql.push_str(" AND created >= ?");
+        params_vec.push(Value::Integer(after));
+    }
+    if let Some(before) = parsed.created_before {
+        sql.push_str(" AND created < ?");
+        params_vec.push(Value::Integer(before));
+    }
 }
 
 fn query_files(
@@ -222,10 +268,16 @@ fn query_files(
     limit: i64,
 ) -> Vec<FileRow> {
     let mut sql = String::from(
-        "SELECT id, path, name, dir, ext, kind, category, modified, size FROM files WHERE 1=1",
+        "SELECT id, path, name, dir, ext, kind, category, modified, size, created, hidden FROM files WHERE 1=1",
     );
     let mut params_vec: Vec<Value> = Vec::new();
     append_metadata_filters(conn, &mut sql, &mut params_vec, parsed);
+    if !parsed.content_terms.is_empty() {
+        if let Some(expr) = content_match_expression(parsed) {
+            sql.push_str(" AND id IN (SELECT rowid FROM content_fts WHERE content_fts MATCH ?)");
+            params_vec.push(Value::Text(expr));
+        }
+    }
     if use_terms && !parsed.terms.is_empty() {
         let long_terms: Vec<&String> = parsed.terms.iter().filter(|t| t.chars().count() >= 3).collect();
         if !long_terms.is_empty() {
@@ -262,6 +314,8 @@ fn query_files(
             category: r.get(6)?,
             modified: r.get(7)?,
             size: r.get(8)?,
+            created: r.get(9)?,
+            hidden: r.get::<_, i64>(10)? != 0,
         })
     });
     match rows {
@@ -272,7 +326,7 @@ fn query_files(
 
 fn file_row_by_path(conn: &Connection, path: &str) -> Option<FileRow> {
     conn.query_row(
-        "SELECT id, path, name, dir, ext, kind, category, modified, size FROM files WHERE path = ?1",
+        "SELECT id, path, name, dir, ext, kind, category, modified, size, created, hidden FROM files WHERE path = ?1",
         params![path],
         |r| {
             Ok(FileRow {
@@ -285,10 +339,115 @@ fn file_row_by_path(conn: &Connection, path: &str) -> Option<FileRow> {
                 category: r.get(6)?,
                 modified: r.get(7)?,
                 size: r.get(8)?,
+                created: r.get(9)?,
+                hidden: r.get::<_, i64>(10)? != 0,
             })
         },
     )
     .ok()
+}
+
+fn filename_match_reason(row: &FileRow, parsed: &ParsedQuery) -> String {
+    if parsed.terms.is_empty() {
+        return if parsed.content_terms.is_empty() { "filter" } else { "content" }.to_string();
+    }
+    let name = row.name.to_lowercase();
+    let stem = name.rsplit_once('.').map(|(base, _)| base).unwrap_or(&name);
+    let dir = row.dir.to_lowercase();
+    let words: Vec<&str> = stem
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let in_name = parsed.terms.iter().all(|term| {
+        stem.contains(term.as_str()) || words.iter().any(|w| w.starts_with(term.as_str()))
+    });
+    let in_dir_only = parsed.terms.iter().all(|term| dir.contains(term.as_str()));
+    if !in_name {
+        return if in_dir_only { "folder" } else { "name" }.to_string();
+    }
+    let phrase = parsed.terms.join(" ");
+    if parsed.terms.len() == 1 {
+        let term = &parsed.terms[0];
+        if stem == term || name == *term {
+            return "exact".to_string();
+        }
+        if stem.starts_with(term.as_str()) {
+            return "prefix".to_string();
+        }
+        if words.iter().any(|w| w.starts_with(term.as_str())) {
+            return "token".to_string();
+        }
+        return "name".to_string();
+    }
+    if stem == phrase {
+        "exact".to_string()
+    } else if stem.starts_with(&phrase) {
+        "prefix".to_string()
+    } else if parsed.terms.iter().all(|term| words.iter().any(|w| w.starts_with(term.as_str()))) {
+        "token".to_string()
+    } else {
+        "name".to_string()
+    }
+}
+
+fn row_matches_structured(row: &FileRow, parsed: &ParsedQuery) -> bool {
+    if !parsed.extensions.is_empty() && !parsed.extensions.contains(&row.ext) {
+        return false;
+    }
+    if !parsed.categories.is_empty() {
+        let cat_ok = parsed.categories.iter().any(|c| {
+            if c == "folder" { row.kind == "folder" } else { *c == row.category }
+        });
+        if !cat_ok {
+            return false;
+        }
+    }
+    if let Some(folder) = &parsed.folder {
+        if !row.dir.to_lowercase().contains(&folder_alias(folder).to_lowercase()) {
+            return false;
+        }
+    }
+    if let Some(min) = parsed.size_min {
+        if row.kind != "file" || row.size < min {
+            return false;
+        }
+    }
+    if let Some(max) = parsed.size_max {
+        if row.kind != "file" || row.size > max {
+            return false;
+        }
+    }
+    if let Some(after) = parsed.modified_after {
+        if row.modified < after {
+            return false;
+        }
+    }
+    if let Some(before) = parsed.modified_before {
+        if row.modified >= before {
+            return false;
+        }
+    }
+    if let Some(after) = parsed.created_after {
+        if row.created < after {
+            return false;
+        }
+    }
+    if let Some(before) = parsed.created_before {
+        if row.created >= before {
+            return false;
+        }
+    }
+    if let Some(hidden) = parsed.hidden {
+        if row.hidden != hidden {
+            return false;
+        }
+    }
+    if let Some(name) = &parsed.name_filter {
+        if !row.name.to_lowercase().contains(&name.to_lowercase()) {
+            return false;
+        }
+    }
+    true
 }
 
 fn score_file(
@@ -314,12 +473,14 @@ fn score_file(
         now,
         prefs,
     )?;
+    let match_reason = filename_match_reason(&row, parsed);
     Some(FileCandidate {
         is_dir: row.kind == "folder",
         row,
         score,
         match_source: None,
         excerpt: None,
+        match_reason,
     })
 }
 
@@ -339,11 +500,25 @@ fn content_match_expression(parsed: &ParsedQuery) -> Option<String> {
         }
         parts.push(quote_fts(&normalized));
     }
-    for term in &parsed.terms {
-        if term.chars().count() < 2 || !term.chars().any(|c| c.is_alphanumeric()) {
-            continue;
+    if !parsed.content_terms.is_empty() {
+        for term in &parsed.content_terms {
+            let normalized = term.split_whitespace().collect::<Vec<_>>().join(" ");
+            if normalized.is_empty() {
+                continue;
+            }
+            if normalized.contains(' ') {
+                parts.push(quote_fts(&normalized));
+            } else if normalized.chars().any(|c| c.is_alphanumeric()) {
+                parts.push(format!("{}*", quote_fts(&normalized)));
+            }
         }
-        parts.push(format!("{}*", quote_fts(term)));
+    } else {
+        for term in &parsed.terms {
+            if term.chars().count() < 2 || !term.chars().any(|c| c.is_alphanumeric()) {
+                continue;
+            }
+            parts.push(format!("{}*", quote_fts(term)));
+        }
     }
     if parts.is_empty() {
         None
@@ -420,7 +595,8 @@ fn search_content(
     let mut sql = format!(
         "SELECT f.id, f.path, f.name, f.dir, f.ext, f.kind, f.category, f.modified, f.size,
                 bm25(content_fts) AS rank,
-                snippet(content_fts, 0, '', '', ' … ', {EXCERPT_TOKENS}) AS excerpt
+                snippet(content_fts, 0, '', '', ' … ', {EXCERPT_TOKENS}) AS excerpt,
+                f.created, f.hidden
          FROM content_fts
          JOIN files f ON f.id = content_fts.rowid
          WHERE content_fts MATCH ? AND f.kind = 'file'"
@@ -447,6 +623,8 @@ fn search_content(
                 category: row.get(6)?,
                 modified: row.get(7)?,
                 size: row.get(8)?,
+                created: row.get(11)?,
+                hidden: row.get::<_, i64>(12)? != 0,
             },
             row.get::<_, f64>(9)?,
             row.get::<_, String>(10)?,
@@ -459,6 +637,12 @@ fn search_content(
         let excerpt = excerpt_for(&snippet);
         if excerpt.is_empty() {
             continue;
+        }
+        if !parsed.content_terms.is_empty() && !parsed.terms.is_empty() {
+            let name_dir = format!("{} {}", row.name.to_lowercase(), row.dir.to_lowercase());
+            if !parsed.terms.iter().all(|term| name_dir.contains(term.as_str())) {
+                continue;
+            }
         }
         let key = format!("file:{}", row.path.to_lowercase());
         let (count, last_used) = usage.get(&key).copied().unwrap_or((0, 0));
@@ -477,12 +661,12 @@ fn search_content(
 }
 
 pub fn search(db: &Database, raw_query: &str) -> Vec<SearchResultItem> {
-    let parsed = parse(raw_query);
+    let now = ranking::now_secs();
+    let parsed = parse_cached(raw_query, now);
     if parsed.is_empty() {
         return Vec::new();
     }
     let conn = db.reader();
-    let now = ranking::now_secs();
     let search_prefs = crate::preferences::load_search(&conn);
     let prefs = RankingPrefs::from_search(&search_prefs);
     let limit = search_prefs.result_limit.clamp(1, 100) as usize;
@@ -491,8 +675,7 @@ pub fn search(db: &Database, raw_query: &str) -> Vec<SearchResultItem> {
     let mut results: Vec<(f64, SearchResultItem)> = Vec::new();
 
     // ---------------------------------------------------------------- apps --
-    let include_apps = !parsed.files_only
-        && !(!parsed.extensions.is_empty() || !parsed.categories.is_empty() || parsed.folder.is_some());
+    let include_apps = !parsed.files_only && !parsed.has_file_filters();
     if include_apps {
         let apps = repository::load_apps(&conn);
         if parsed.recent == Some(RecentKind::Apps) && parsed.terms.is_empty() {
@@ -544,7 +727,10 @@ pub fn search(db: &Database, raw_query: &str) -> Vec<SearchResultItem> {
         let mut candidates: Vec<FileCandidate> = Vec::new();
         let mut seen_ids: HashSet<i64> = HashSet::new();
 
-        if parsed.recent == Some(RecentKind::Files) && parsed.terms.is_empty() {
+        if parsed.recent == Some(RecentKind::Files)
+            && parsed.terms.is_empty()
+            && parsed.content_terms.is_empty()
+        {
             for (usage_index, u) in repository::usage_items(&conn, &["file", "folder"], 20)
                 .into_iter()
                 .enumerate()
@@ -553,22 +739,8 @@ pub fn search(db: &Database, raw_query: &str) -> Vec<SearchResultItem> {
                 if !seen_ids.insert(row.id) {
                     continue;
                 }
-                // Apply metadata filters to recent files.
-                if !parsed.extensions.is_empty() && !parsed.extensions.contains(&row.ext) {
+                if !row_matches_structured(&row, &parsed) {
                     continue;
-                }
-                if !parsed.categories.is_empty() {
-                    let cat_ok = parsed.categories.iter().any(|c| {
-                        if c == "folder" { row.kind == "folder" } else { *c == row.category }
-                    });
-                    if !cat_ok {
-                        continue;
-                    }
-                }
-                if let Some(folder) = &parsed.folder {
-                    if !row.dir.to_lowercase().contains(&folder_alias(folder).to_lowercase()) {
-                        continue;
-                    }
                 }
                 if let Some(mut c) = score_file(row, &parsed, &usage, now, prefs) {
                     // Recently opened order is authoritative for this filter.
@@ -577,7 +749,11 @@ pub fn search(db: &Database, raw_query: &str) -> Vec<SearchResultItem> {
                 }
             }
         } else {
-            let rows = query_files(&conn, &parsed, true, SQL_CANDIDATE_LIMIT);
+            let rows = if parsed.terms.is_empty() && !parsed.content_terms.is_empty() {
+                Vec::new()
+            } else {
+                query_files(&conn, &parsed, true, SQL_CANDIDATE_LIMIT)
+            };
             for (row_index, row) in rows.into_iter().enumerate() {
                 if seen_ids.insert(row.id) {
                     if let Some(mut c) = score_file(row, &parsed, &usage, now, prefs) {
@@ -603,7 +779,7 @@ pub fn search(db: &Database, raw_query: &str) -> Vec<SearchResultItem> {
             }
             // Body matches are a separate, lower-priority tier. A file that
             // already matched by name keeps its filename match.
-            if !parsed.terms.is_empty() {
+            if !parsed.terms.is_empty() || !parsed.content_terms.is_empty() {
                 let filename_ids: HashSet<i64> = candidates.iter().map(|c| c.row.id).collect();
                 for content in search_content(&conn, &parsed, &usage, now, prefs) {
                     if !filename_ids.contains(&content.row.id) {
@@ -613,6 +789,7 @@ pub fn search(db: &Database, raw_query: &str) -> Vec<SearchResultItem> {
                             score: content.score,
                             match_source: Some("content"),
                             excerpt: Some(content.excerpt),
+                            match_reason: "content".into(),
                         });
                     }
                 }
@@ -646,16 +823,40 @@ pub fn search(db: &Database, raw_query: &str) -> Vec<SearchResultItem> {
                 }
                 file_count += 1;
             }
-            let item = file_item(&c.row, c.match_source, c.excerpt);
+            let mut item = file_item(&c.row, c.match_source, c.excerpt);
+            item.match_reason = Some(c.match_reason.clone());
             results.push((c.score, item));
         }
     }
 
-    // Keep the strongest local results while reserving room for every family.
-    results.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    let by_score = |a: &(f64, SearchResultItem), b: &(f64, SearchResultItem)| {
+        b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal)
+    };
+    match parsed.sort {
+        SortMode::Relevance => results.sort_by(by_score),
+        SortMode::Name => results.sort_by(|a, b| {
+            a.1.title
+                .to_lowercase()
+                .cmp(&b.1.title.to_lowercase())
+                .then_with(|| by_score(a, b))
+        }),
+        SortMode::DateModified => results.sort_by(|a, b| {
+            b.1.modified
+                .unwrap_or(0)
+                .cmp(&a.1.modified.unwrap_or(0))
+                .then_with(|| by_score(a, b))
+        }),
+        SortMode::Size => results.sort_by(|a, b| {
+            b.1.size
+                .unwrap_or(0)
+                .cmp(&a.1.size.unwrap_or(0))
+                .then_with(|| by_score(a, b))
+        }),
+    }
     results.truncate(limit);
 
     // Order by category for display: Applications, then files/folders.
+    // Explicit sort modes keep their chosen order inside each category.
     fn rank_kind(kind: &str) -> u8 {
         match kind {
             "application" => 0,
@@ -666,7 +867,13 @@ pub fn search(db: &Database, raw_query: &str) -> Vec<SearchResultItem> {
     results.sort_by(|a, b| {
         rank_kind(&a.1.kind)
             .cmp(&rank_kind(&b.1.kind))
-            .then_with(|| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal))
+            .then_with(|| {
+                if parsed.sort == SortMode::Relevance {
+                    b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal)
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            })
     });
     results.into_iter().map(|(_, item)| item).collect()
 }

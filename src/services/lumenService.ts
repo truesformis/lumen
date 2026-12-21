@@ -28,6 +28,7 @@ import type {
   UpdateStatus,
   WebSearchResponse,
   WebSettings,
+  DuplicateScanResult,
 } from "../types";
 
 export async function searchLocal(query: string): Promise<SearchResult[]> {
@@ -36,6 +37,10 @@ export async function searchLocal(query: string): Promise<SearchResult[]> {
   }
   const rows = await invoke<BackendSearchItem[]>("search_local", { query });
   return rows.map(mapBackendItem);
+}
+
+export async function duplicatesScan(): Promise<DuplicateScanResult> {
+  return invoke<DuplicateScanResult>("duplicates_scan", {});
 }
 
 export async function openApp(appId: number, asAdmin = false): Promise<ActionOutcome> {

@@ -57,6 +57,11 @@ export function mapBackendItem(item: BackendSearchItem): SearchResult {
     realPath: item.path,
     contentMatch: item.matchSource === "content",
     excerpt: item.excerpt ?? null,
+    size: item.size ?? null,
+    modified: item.modified ?? null,
+    created: item.created ?? null,
+    hidden: item.hidden ?? false,
+    matchReason: item.matchReason ?? null,
   };
   if (item.kind === "application") {
     return {
@@ -81,9 +86,22 @@ export function isWebWorthyQuery(query: string): boolean {
   if (tokens.length === 0) {
     return false;
   }
+  const naturalLanguageWords = new Set([
+    "modified", "modificati", "modificato", "modificata", "geändert", "geaendert",
+    "created", "creati", "creato", "creata", "erstellt",
+    "yesterday", "ieri", "gestern", "today", "oggi", "heute",
+    "larger", "bigger", "smaller", "größer", "groesser", "kleiner", "più", "piu",
+    "between", "zwischen", "last", "ultimi", "ultime", "letzten", "letzte", "letzter",
+    "week", "settimana", "woche", "month", "mese", "monat", "year", "anno", "jahr",
+    "files", "file", "datei", "dateien", "documents", "documenti", "dokumente",
+    "images", "immagini", "bilder", "videos", "excel", "downloads", "folder",
+    "cartella", "ordner", "hidden", "nascosti", "versteckte",
+    "sort", "ordina", "sortiere", "contains", "containing", "contengono", "enthält",
+  ]);
   return !tokens.some(
     (token) =>
       token.includes(":") ||
+      naturalLanguageWords.has(token) ||
       token === "pdf" ||
       token === "jpg" ||
       token === "jpeg" ||

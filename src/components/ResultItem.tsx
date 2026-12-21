@@ -4,6 +4,7 @@ import { memo, useMemo, useState } from "react";
 import { highlightSegments } from "../features/search/highlight";
 import { useI18n, type StringKey } from "../i18n";
 import { EASE_OUT, SELECTION_SPRING } from "../lib/motion";
+import { formatBytes } from "../features/quicklook/format";
 import type { DisplayResult, SmartInfo } from "../types";
 import { ResultIcon } from "./ResultIcon";
 
@@ -63,6 +64,32 @@ function currencyStatusKey(smart: SmartInfo): StringKey {
   }
 }
 
+const MATCH_REASON_KEYS: Record<string, StringKey> = {
+  exact: "search.match.exact",
+  prefix: "search.match.prefix",
+  token: "search.match.token",
+  name: "search.match.name",
+  folder: "search.match.folder",
+  content: "search.match.content",
+  filter: "search.match.filter",
+  application: "search.match.application",
+};
+
+function formatModifiedDate(value: number | null | undefined, locale: string): string | null {
+  if (!value) {
+    return null;
+  }
+  try {
+    return new Intl.DateTimeFormat(locale, {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+    }).format(new Date(value * 1000));
+  } catch {
+    return new Date(value * 1000).toLocaleDateString();
+  }
+}
+
 function formatStamp(value: number | null, locale: string): string | null {
   if (!value) {
     return null;
@@ -109,6 +136,26 @@ export const ResultItem = memo(function ResultItem({
   const contentExcerpt =
     !isSmart && !isWeb && result.contentMatch && result.excerpt
       ? result.excerpt
+      : null;
+
+  const isLocalFile = !isApp && !isSmart && !isWeb && (result.kind === "file" || result.kind === "folder");
+  const fileExtraParts: string[] = [];
+  if (isLocalFile) {
+    if (result.kind === "file" && result.size != null) {
+      fileExtraParts.push(formatBytes(result.size));
+    }
+    const modifiedLabel = formatModifiedDate(result.modified, locale);
+    if (modifiedLabel) {
+      fileExtraParts.push(modifiedLabel);
+    }
+    if (result.hidden) {
+      fileExtraParts.push(t("search.match.hidden"));
+    }
+  }
+  const reasonKey = result.matchReason ? MATCH_REASON_KEYS[result.matchReason] : undefined;
+  const reasonLabel =
+    isLocalFile && reasonKey && !(contentExcerpt && result.matchReason === "content")
+      ? t(reasonKey)
       : null;
 
   const smartInfoParts: string[] = [];
@@ -236,9 +283,16 @@ export const ResultItem = memo(function ResultItem({
         {isWeb && result.thumbnailUrl && (
           <WebThumb key={result.thumbnailUrl} url={result.thumbnailUrl} />
         )}
-        <span className="flex flex-col items-end gap-[5px]">
-          {contentExcerpt && <span className="result-match-badge">Content</span>}
+        <span className="flex flex-col items-end gap-[4px]">
+          {(contentExcerpt || reasonLabel) && (
+            <span className="result-match-badge">
+              {contentExcerpt ? t("search.match.content") : reasonLabel}
+            </span>
+          )}
           <span className="result-meta">{result.meta}</span>
+          {fileExtraParts.length > 0 && (
+            <span className="result-file-meta">{fileExtraParts.join(" · ")}</span>
+          )}
         </span>
       </span>
     </motion.div>
