@@ -25,7 +25,8 @@ mod platform {
     use super::ClipboardFiles;
     use windows_sys::Win32::Foundation::{GlobalFree, HWND, POINT, RECT};
     use windows_sys::Win32::Graphics::Dwm::{
-        DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE,
+        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE,
+        DWMWA_WINDOW_CORNER_PREFERENCE,
     };
     use windows_sys::Win32::Graphics::Gdi::{
         ClientToScreen, CreateCompatibleDC, CreateRoundRectRgn, DeleteDC, DeleteObject, GetDIBits,
@@ -257,15 +258,32 @@ mod platform {
         }
     }
 
-    /// Ask DWM for rounded corners. The exact 20px radius is also enforced by
-    /// `apply_rounded_region`.
-    pub fn prefer_round_corners(hwnd: isize) {
-        let preference: u32 = 2; // DWMWCP_ROUND
+    /// Turn off the DWM rounded corners. DWM draws a thin edge along its own
+    /// rounded corners, which shows as a line around the panel. The panel's
+    /// CSS border-radius already rounds the corners.
+    pub fn disable_round_corners(hwnd: isize) {
+        let preference: u32 = 1; // DWMWCP_DONOTROUND
         unsafe {
             DwmSetWindowAttribute(
                 hwnd as HWND,
                 DWMWA_WINDOW_CORNER_PREFERENCE as u32,
                 &preference as *const u32 as *const _,
+                size_of::<u32>() as u32,
+            );
+        }
+    }
+
+    /// Remove the native DWM window border.
+    ///
+    /// Suppress the DWM border in addition to disabling the native shadow.
+    /// The rounded panel clip is applied separately by `apply_rounded_region`.
+    pub fn remove_native_border(hwnd: isize) {
+        let color: u32 = DWMWA_COLOR_NONE;
+        unsafe {
+            DwmSetWindowAttribute(
+                hwnd as HWND,
+                DWMWA_BORDER_COLOR as u32,
+                &color as *const u32 as *const _,
                 size_of::<u32>() as u32,
             );
         }
@@ -880,10 +898,10 @@ pub use app_support::{
 
 #[cfg(target_os = "windows")]
 pub use platform::{
-    activate, apply_rounded_region, client_insets, copy_files_to_clipboard,
+    activate, client_insets, copy_files_to_clipboard,
     copy_text_to_clipboard, display_for_window, display_under_cursor, extract_icon_png,
     hide_from_taskbar, init_shortcut_capture, lower_thread_priority, open_terminal, open_with,
-    pick_folder_dialog, prefer_round_corners, read_clipboard_files, recycle_path,
-    reveal_in_explorer, set_shortcut_recording, shell_open, show_properties, strip_native_caption,
-    take_hbitmap_rgba,
+    disable_round_corners, pick_folder_dialog, read_clipboard_files, recycle_path,
+    remove_native_border, reveal_in_explorer, set_shortcut_recording, shell_open,
+    show_properties, strip_native_caption, take_hbitmap_rgba,
 };

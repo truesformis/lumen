@@ -17,11 +17,10 @@ export interface LocalSearchState {
   loading: boolean;
 }
 
-const DEBOUNCE_MS = 85;
-
 /**
- * Debounced local search. Results from an older query are never shown for the
- * new query; web rows still update immediately in the UI.
+ * Local search for an already debounced query. The query passed by App only
+ * changes after the typing pause, so SQLite is queried once per pause. A
+ * sequence number drops late answers from an older query.
  */
 export function useLocalSearch(
   query: string,
@@ -34,9 +33,9 @@ export function useLocalSearch(
   const sequence = useRef(0);
   const errorRef = useRef(onError);
   errorRef.current = onError;
+  const normalized = query.trim().replace(/\s+/g, " ");
 
   useEffect(() => {
-    const normalized = query.trim().replace(/\s+/g, " ");
     sequence.current += 1;
     const id = sequence.current;
 
@@ -46,44 +45,32 @@ export function useLocalSearch(
       return;
     }
 
-    // Keep previous rows marked stale (query mismatch hides them) and wait
-    // for a short quiet period before asking SQLite.
-    setLoading(false);
-    const timer = window.setTimeout(() => {
-      if (id !== sequence.current) {
-        return;
-      }
-      setLoading(true);
-      searchLocal(normalized)
-        .then((results) => {
-          if (id !== sequence.current) {
-            return;
-          }
-          setState({ query: normalized, refreshKey, results });
-        })
-        .catch((error) => {
-          console.error("Lumen: search_local failed", error);
-          if (id === sequence.current) {
-            setState({ query: normalized, refreshKey, results: [] });
-            errorRef.current("Local search failed. Try again.");
-          }
-        })
-        .finally(() => {
-          if (id === sequence.current) {
-            setLoading(false);
-          }
-        });
-    }, DEBOUNCE_MS);
+    setLoading(true);
+    searchLocal(normalized)
+      .then((results) => {
+        if (id !== sequence.current) {
+          return;
+        }
+        setState({ query: normalized, refreshKey, results });
+      })
+      .catch((error) => {
+        console.error("Lumen: search_local failed", error);
+        if (id === sequence.current) {
+          setState({ query: normalized, refreshKey, results: [] });
+          errorRef.current("Local search failed. Try again.");
+        }
+      })
+      .finally(() => {
+        if (id === sequence.current) {
+          setLoading(false);
+        }
+      });
+  }, [normalized, active, refreshKey]);
 
-    return () => window.clearTimeout(timer);
-  }, [query, active, refreshKey]);
-
-  const normalized = query.trim().replace(/\s+/g, " ");
+  const matches = state.query === normalized && state.refreshKey === refreshKey;
   return {
-    localResults:
-      state.query === normalized && state.refreshKey === refreshKey
-        ? state.results
-        : [],
-    loading,
+    localResults: normalized && active && matches ? state.results : [],
+    loading:
+      normalized && active && isTauriRuntime() ? !matches || loading : false,
   };
 }

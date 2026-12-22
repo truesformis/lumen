@@ -1,18 +1,35 @@
-import { useEffect, type RefObject } from "react";
+import { useEffect, useRef, type RefObject } from "react";
 
 import { isTauriRuntime, resizeWindow } from "../services/windowService";
 
+/** Keep in sync with `MIN_HEIGHT` and `MAX_HEIGHT` in window/mod.rs. */
+const MIN_HEIGHT = 64;
+const MAX_HEIGHT = 760;
+
 /**
- * Keeps the native window exactly as tall as the React panel. One animation
- * frame batches layout changes, and the observer stays idle while hidden, so
- * there is no polling and no CPU cost in the background.
+ * Keeps the native window exactly as tall as the React panel. Layout changes
+ * are batched in one animation frame and identical heights are never sent to
+ * the backend. While `suspended` is true (search debounce timer or an
+ * in-flight search) the observer stays idle; when it becomes false the final
+ * layout is measured once and applied with a single resize call.
  */
 export function useWindowAutoResize(
   ref: RefObject<HTMLElement | null>,
   active: boolean,
+  suspended: boolean,
 ): void {
+  const lastHeightRef = useRef(0);
+
+  // A hidden window is reset to the idle height by the backend, so the next
+  // open must send its height again even when it matches the previous layout.
   useEffect(() => {
-    if (!active || !isTauriRuntime()) {
+    if (!active) {
+      lastHeightRef.current = 0;
+    }
+  }, [active]);
+
+  useEffect(() => {
+    if (!active || !isTauriRuntime() || suspended) {
       return;
     }
 
@@ -22,17 +39,20 @@ export function useWindowAutoResize(
     }
 
     let frame = 0;
-    let lastHeight = 0;
 
     const sendHeight = () => {
       frame = 0;
       // offsetHeight is the layout height and ignores the opening scale
       // transform, unlike getBoundingClientRect during the entrance animation.
-      const nextHeight = Math.ceil(element.offsetHeight);
-      if (nextHeight <= 0 || Math.abs(nextHeight - lastHeight) < 1) {
+      const raw = Math.ceil(element.offsetHeight);
+      if (raw <= 0) {
         return;
       }
-      lastHeight = nextHeight;
+      const nextHeight = Math.min(MAX_HEIGHT, Math.max(MIN_HEIGHT, raw));
+      if (nextHeight === lastHeightRef.current) {
+        return;
+      }
+      lastHeightRef.current = nextHeight;
       void resizeWindow(nextHeight);
     };
 
@@ -52,5 +72,5 @@ export function useWindowAutoResize(
       }
       observer.disconnect();
     };
-  }, [ref, active]);
+  }, [ref, active, suspended]);
 }

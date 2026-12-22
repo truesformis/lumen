@@ -141,9 +141,10 @@ fn system_setup(hwnd: isize) {
     #[cfg(target_os = "windows")]
     {
         crate::system::hide_from_taskbar(hwnd);
-        crate::system::prefer_round_corners(hwnd);
+        crate::system::disable_round_corners(hwnd);
+        crate::system::remove_native_border(hwnd);
         crate::system::strip_native_caption(hwnd);
-        crate::system::apply_rounded_region(hwnd, CORNER_RADIUS);
+        // Corners are rounded by CSS; no window region (it gives hard edges).
     }
     #[cfg(not(target_os = "windows"))]
     let _ = hwnd;
@@ -202,7 +203,6 @@ pub fn place_and_center(
         crate::system::hide_from_taskbar(hwnd);
         // Re-clip to the client area on every size change so the rounded
         // region always matches the panel and hides the native frame margins.
-        crate::system::apply_rounded_region(hwnd, CORNER_RADIUS * scale);
 
         Ok(clamped_height)
     }
@@ -237,7 +237,8 @@ pub fn show(app: &AppHandle) {
         #[cfg(target_os = "windows")]
         {
             crate::system::hide_from_taskbar(hwnd);
-            crate::system::prefer_round_corners(hwnd);
+            crate::system::disable_round_corners(hwnd);
+            crate::system::remove_native_border(hwnd);
             crate::system::strip_native_caption(hwnd);
             crate::system::activate(hwnd);
         }
@@ -301,25 +302,42 @@ pub fn show_clipboard(app: &AppHandle) {
 }
 
 /// Resize the window to fit the current content height, keeping it centered on
-/// the display it currently lives on.
+/// the display it currently lives on. Repeated calls with the same rounded
+/// height are ignored so native sizing and repositioning run only when the
+/// panel really needs different dimensions.
 pub fn resize_to_content(app: &AppHandle, height_logical: f64) -> Result<(), String> {
     let Some(window) = app.get_webview_window("main") else {
         return Ok(());
     };
 
-    let requested = height_logical.clamp(MIN_HEIGHT, MAX_HEIGHT);
-    if let Some(state) = app.try_state::<AppState>() {
+    let requested = height_logical
+        .clamp(MIN_HEIGHT, MAX_HEIGHT)
+        .round() as u32;
+    let previous = app.try_state::<AppState>().map(|state| {
         state
             .content_height
-            .store(requested.round() as u32, Ordering::Relaxed);
-    }
-
-    // Resizing while hidden (for example after a native blur-hide) must not
-    // make the window visible again or move it back on screen.
-    if !window.is_visible().unwrap_or(false) {
+            .swap(requested, Ordering::SeqCst)
+    });
+    if previous == Some(requested) {
         return Ok(());
     }
 
-    place_and_center(&window, WINDOW_WIDTH, requested, false)?;
+    // Resizing while hidden (for example after a native blur-hide) must not
+    // make the window visible again or move it back on screen. Keep the last
+    // size for the next call: `show` resets the stored height, so a stale
+    // value could skip a needed resize after reopening.
+    if !window.is_visible().unwrap_or(false) {
+        if let (Some(state), Some(previous)) = (app.try_state::<AppState>(), previous) {
+            state.content_height.store(previous, Ordering::SeqCst);
+        }
+        return Ok(());
+    }
+
+    if let Err(error) = place_and_center(&window, WINDOW_WIDTH, requested as f64, false) {
+        if let (Some(state), Some(previous)) = (app.try_state::<AppState>(), previous) {
+            state.content_height.store(previous, Ordering::SeqCst);
+        }
+        return Err(error);
+    }
     Ok(())
 }

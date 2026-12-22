@@ -12,7 +12,7 @@ interface KeyboardNavigationOptions {
   quickLookOpen?: boolean;
   /** True when the selected result can open in Quick Look. */
   canPreviewSelected?: boolean;
-  /** Open or close Quick Look (SPACE). */
+  /** Open or close Quick Look (CTRL+SPACE). */
   onToggleQuickLook?: () => void;
   /** Close Quick Look only (ESC while it is open). */
   onCloseQuickLook?: () => void;
@@ -23,9 +23,11 @@ interface KeyboardNavigationOptions {
  * works while the search input owns focus, and so Ctrl+A still selects the
  * query even if focus was lost to the page chrome.
  *
- * Quick Look: SPACE opens the preview for the selected file or folder and ESC
- * closes it. While the preview is open, arrow keys are paused so the selection
- * stays in sync with the preview; ENTER opens the file normally.
+ * Quick Look: CTRL+SPACE opens or closes the preview for the selected file or
+ * folder and ESC closes it. Plain SPACE is never intercepted so the search
+ * input can type multi-word queries. While the preview is open, arrow keys are
+ * paused so the selection stays in sync with the preview; ENTER opens the file
+ * normally.
  */
 export function useKeyboardNavigation({
   active,
@@ -84,14 +86,16 @@ export function useKeyboardNavigation({
         return;
       }
 
-      // Leave shortcut combinations to the browser/webview.
-      if (event.altKey || event.ctrlKey || event.metaKey) {
-        return;
-      }
-
-      // SPACE opens Quick Look for the selected file or folder. Shift+SPACE
-      // keeps typing a literal space, and SPACE on apps/web rows is unchanged.
-      if (key === " " && !onButton) {
+      // CTRL+SPACE toggles Quick Look for the selected file or folder. It is
+      // consumed only when Quick Look is open or a previewable result is
+      // selected, so it never interferes with input methods or other shortcuts.
+      if (
+        event.ctrlKey &&
+        !event.altKey &&
+        !event.metaKey &&
+        !event.shiftKey &&
+        (event.code === "Space" || key === " ")
+      ) {
         if (quickLookOpen) {
           event.preventDefault();
           if (!event.repeat) {
@@ -99,14 +103,23 @@ export function useKeyboardNavigation({
           }
           return;
         }
-        if (canPreviewSelected && !event.shiftKey) {
+        if (canPreviewSelected) {
           event.preventDefault();
           if (!event.repeat) {
             onToggleQuickLook?.();
           }
           return;
         }
+        return;
       }
+
+      // Leave shortcut combinations to the browser/webview.
+      if (event.altKey || event.ctrlKey || event.metaKey) {
+        return;
+      }
+
+      // Plain SPACE is never intercepted here: the focused search input and
+      // other controls keep their native space behaviour.
 
       if (key === "ArrowDown") {
         event.preventDefault();

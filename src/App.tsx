@@ -36,6 +36,10 @@ import { mapWebResult } from "./features/web/webModel";
 import { useWebSearch } from "./features/web/useWebSearch";
 import { useI18n } from "./i18n";
 import { useActionShortcuts } from "./hooks/useActionShortcuts";
+import {
+  SEARCH_DEBOUNCE_MS,
+  useDebouncedQuery,
+} from "./hooks/useDebouncedQuery";
 import { useKeyboardNavigation } from "./hooks/useKeyboardNavigation";
 import { useTheme } from "./hooks/useTheme";
 import { useWindowAutoResize } from "./hooks/useWindowAutoResize";
@@ -185,26 +189,34 @@ export default function App() {
     [showToast],
   );
 
-  const hasQuery = query.trim().length > 0;
   const mainSearchActive = !settingsOpen && !clipboardOpen;
-  const { localResults, loading } = useLocalSearch(
+  const { query: searchQuery, pending: queryPending } = useDebouncedQuery(
     query,
-    tauri && mainSearchActive,
+    SEARCH_DEBOUNCE_MS,
+  );
+  const hasQuery = searchQuery.trim().length > 0;
+  const searchActive = tauri && mainSearchActive;
+  const { localResults, loading: localLoading } = useLocalSearch(
+    searchQuery,
+    searchActive,
     refreshKey,
     handleSearchError,
   );
 
-  const smartRaw = useSmartSearch(
-    query,
-    tauri && mainSearchActive,
+  const smartState = useSmartSearch(
+    searchQuery,
+    searchActive,
     currencyVersion + webRefreshKey,
     locale,
   );
-  const smartResults = useMemo(() => smartRaw.map(mapSmartResult), [smartRaw]);
+  const smartResults = useMemo(
+    () => smartState.results.map(mapSmartResult),
+    [smartState.results],
+  );
 
   const webActive =
-    tauri && mainSearchActive && hasQuery && smartResults.length === 0;
-  const webState = useWebSearch(query, webActive, webRefreshKey);
+    searchActive && hasQuery && smartState.results.length === 0;
+  const webState = useWebSearch(searchQuery, webActive, webRefreshKey);
   const webResults = useMemo(
     () =>
       webState.response?.status === "ok"
@@ -218,15 +230,17 @@ export default function App() {
           webState.response.cached ? ` · ${t("web.cached")}` : ""
         }`
       : null;
-  const extensionRaw = useExtensionSearch(query, webActive, locale);
+  const extensionState = useExtensionSearch(searchQuery, webActive, locale);
   const extensionResults = useMemo(
-    () => extensionRaw.map(mapWebResult),
-    [extensionRaw],
+    () => extensionState.results.map(mapWebResult),
+    [extensionState.results],
   );
   const combinedWebResults = useMemo(
     () => [...webResults, ...extensionResults],
     [webResults, extensionResults],
   );
+  const searching =
+    localLoading || smartState.loading || extensionState.loading;
   const responseLabels = useMemo(
     () => ({
       applications: t("section.applications"),
@@ -243,7 +257,7 @@ export default function App() {
   const response = useMemo(
     () =>
       hasQuery
-        ? buildResponse(localResults, query, {
+        ? buildResponse(localResults, searchQuery, {
             smartResults,
             webResults: combinedWebResults,
             webHint,
@@ -253,7 +267,7 @@ export default function App() {
     [
       hasQuery,
       localResults,
-      query,
+      searchQuery,
       smartResults,
       combinedWebResults,
       webHint,
@@ -285,8 +299,8 @@ export default function App() {
     [menu, appActions, clipboardHasFiles],
   );
   const terms = useMemo(
-    () => (hasQuery ? highlightTerms(query) : []),
-    [hasQuery, query],
+    () => (hasQuery ? highlightTerms(searchQuery) : []),
+    [hasQuery, searchQuery],
   );
 
   const applyOverview = useCallback(
@@ -1216,8 +1230,12 @@ export default function App() {
     return () => window.removeEventListener("keydown", handleKey);
   }, [visible, settingsOpen, dialog, closeSettings]);
 
-  // Keep the native window height equal to the rendered panel.
-  useWindowAutoResize(shellRef, visible);
+  // Keep the native window height equal to the rendered panel. Resizing is
+  // suspended while the debounce timer runs or a search is in flight, so the
+  // window adopts only the dimensions of the completed search.
+  const resizeSuspended =
+    mainSearchActive && (queryPending || searching);
+  useWindowAutoResize(shellRef, visible, resizeSuspended);
 
   useActionShortcuts({
     active:
@@ -1401,7 +1419,7 @@ export default function App() {
                 themeLabel={t(themeKey(preference))}
                 nextThemeLabel={t(themeKey(nextPreference))}
                 onCycleTheme={handleCycleTheme}
-                loading={loading}
+                loading={searching}
                 settingsOpen={settingsOpen}
                 onToggleSettings={toggleSettings}
                 clipboardOpen={clipboardOpen}
@@ -1465,8 +1483,8 @@ export default function App() {
                         />
                       ) : (
                         <SearchEmptyState
-                          query={query}
-                          loading={loading}
+                          query={searchQuery}
+                          loading={searching}
                           indexing={indexStatus.indexing}
                           indexedCount={indexStatus.filesIndexed}
                         />

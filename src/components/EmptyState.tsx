@@ -40,7 +40,7 @@ export const EmptyState = memo(function EmptyState({
       </div>
 
       <div className="empty-hints flex shrink-0 items-center gap-1.5 text-[11.5px] font-medium text-[var(--text-tertiary)]">
-        <Kbd>SPACE</Kbd>
+        <Kbd>CTRL + SPACE</Kbd>
         <span>{t("footer.preview")}</span>
       </div>
     </div>

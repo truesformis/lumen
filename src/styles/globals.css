@@ -271,7 +271,6 @@ html.browser-preview #root {
   width: 100%;
   border-radius: var(--radius-panel);
   background: var(--glass-bg);
-  box-shadow: var(--glass-shadow);
   isolation: isolate;
   transform-origin: 50% 42%;
   will-change: transform, opacity;
@@ -283,12 +282,12 @@ html.browser-preview #root {
 /* The native Windows 11 acrylic backdrop supplies the real blur in Tauri.
    In browser preview, CSS backdrop-filter simulates it over the stage. */
 html.browser-preview .lumen-panel {
+  box-shadow: var(--glass-shadow);
   -webkit-backdrop-filter: blur(30px) saturate(165%);
   backdrop-filter: blur(30px) saturate(165%);
 }
 
-/* No sheen overlay and no inner border ring: the panel floats as one clean
-   surface with rounded corners and a soft outer shadow. */
+/* No sheen overlay or inner border ring: the panel is one clean surface. */
 .lumen-panel::before {
   display: none;
 }

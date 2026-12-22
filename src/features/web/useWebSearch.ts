@@ -5,8 +5,6 @@ import { isTauriRuntime } from "../../services/windowService";
 import { isWebWorthyQuery } from "../../services/searchService";
 import type { WebSearchResponse } from "../../types";
 
-const DEBOUNCE_MS = 480;
-
 interface WebState {
   query: string;
   refreshKey: number;
@@ -22,8 +20,9 @@ export interface WebSearchState {
 }
 
 /**
- * Live web search with debounce + backend cache. A request is sent only after
- * typing pauses, and the sequence counter ignores stale answers.
+ * Live web search for an already debounced query, with backend cache. The
+ * query only changes after the typing pause, and the sequence counter ignores
+ * stale answers.
  */
 export function useWebSearch(
   query: string,
@@ -60,38 +59,32 @@ export function useWebSearch(
           ? previous.response
           : null,
     }));
-    const timer = window.setTimeout(() => {
-      if (id !== sequence.current) {
-        return;
-      }
-      webSearch(normalized)
-        .then((response) => {
-          if (id === sequence.current) {
-            setState({ query: normalized, refreshKey, loading: false, response });
-          }
-        })
-        .catch((error) => {
-          console.error("Lumen: web_search failed", error);
-          if (id === sequence.current) {
-            setState({
-              query: normalized,
-              refreshKey,
-              loading: false,
-              response: {
-                status: "error",
-                message: null,
-                provider: "",
-                providerLabel: "",
-                results: [],
-                fetchedAt: null,
-                cached: false,
-                language: "en",
-              },
-            });
-          }
-        });
-    }, DEBOUNCE_MS);
-    return () => window.clearTimeout(timer);
+    webSearch(normalized)
+      .then((response) => {
+        if (id === sequence.current) {
+          setState({ query: normalized, refreshKey, loading: false, response });
+        }
+      })
+      .catch((error) => {
+        console.error("Lumen: web_search failed", error);
+        if (id === sequence.current) {
+          setState({
+            query: normalized,
+            refreshKey,
+            loading: false,
+            response: {
+              status: "error",
+              message: null,
+              provider: "",
+              providerLabel: "",
+              results: [],
+              fetchedAt: null,
+              cached: false,
+              language: "en",
+            },
+          });
+        }
+      });
   }, [normalized, eligible, refreshKey]);
 
   if (!eligible) {
