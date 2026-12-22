@@ -2,7 +2,7 @@ import { memo } from "react";
 
 import type { AppActionInfo, DisplayResult } from "../../types";
 import { ActionIcon } from "./ActionIcon";
-import { buildActions, type ActionId } from "./actionModel";
+import { buildActions, type ActionId, type ActionItem } from "./actionModel";
 
 interface ActionBarProps {
   result: DisplayResult;
@@ -34,9 +34,12 @@ export const ActionBar = memo(function ActionBar({
         ...(appActions?.canReveal ? (["reveal"] as ActionId[]) : []),
       ]
     : ["open", "copy", "copyPath", "rename", "delete"];
-  const quickActions = quickIds
-    .map((id) => byId.get(id))
-    .filter((action): action is NonNullable<typeof action> => Boolean(action));
+  // Web and smart results only get the actions that work for them.
+  const quickActions = (
+    result.kind === "web" || result.kind === "smart"
+      ? [{ id: "open", label: "Open", icon: "open", shortcut: "Enter" } as ActionItem]
+      : quickIds.map((id) => byId.get(id)).filter((action): action is ActionItem => Boolean(action))
+  );
 
   return (
     <div

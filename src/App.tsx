@@ -1533,9 +1533,7 @@ export default function App() {
                 !settingsOpen &&
                 !clipboardOpen &&
                 !dialog &&
-                selected &&
-                selected.kind !== "web" &&
-                selected.kind !== "smart" && (
+                selected && (
                   <ActionBar
                     result={selected}
                     appActions={selectedAppActions}
