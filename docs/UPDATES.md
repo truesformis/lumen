@@ -9,15 +9,15 @@ key and then starts the NSIS installer.
 
 - Plugin registration: `tauri_plugin_updater` in `src-tauri/src/lib.rs`.
 - Plugin config: `src-tauri/tauri.conf.json` → `plugins.updater`:
-  - `pubkey`: `""` (no key is committed)
-  - `endpoints`: `[]` (no release endpoint is committed)
+  - `pubkey`: the project's Ed25519 public signing key (safe to commit)
+  - `endpoints`: `https://github.com/truesformis/lumen/releases/latest/download/latest.json`
   - `windows.installMode`: `"passive"` (the installer shows minimal progress)
 - Runtime overrides for development builds:
   - `LUMEN_UPDATER_PUBKEY` — public signing key (Minisign text)
   - `LUMEN_UPDATER_ENDPOINTS` — comma-separated HTTPS URLs
-- Because both values are empty in the repository, the System settings tab
-  reports `not_configured` and never contacts the network until a release
-  configuration is supplied.
+- Release assets must be readable without authentication. The GitHub
+  repository must therefore be public; draft and prerelease versions are
+  ignored by `releases/latest`.
 
 ## Update behaviour
 
@@ -48,9 +48,8 @@ A Windows release build with `bundle.createUpdaterArtifacts` enabled
 
 | File | Purpose |
 | --- | --- |
-| `Lumen_<version>_x64-setup.exe` | NSIS installer for manual installation |
-| `Lumen_<version>_x64-setup.nsis.zip` | Updater bundle (installer packed for the plugin) |
-| `Lumen_<version>_x64-setup.nsis.zip.sig` | Ed25519 signature of the updater bundle |
+| `Lumen_<version>_x64-setup.exe` | NSIS installer for manual installation and the updater payload |
+| `Lumen_<version>_x64-setup.exe.sig` | Ed25519 signature of the installer |
 | `latest.json` | Update manifest served to installed apps |
 
 ## Update manifest format
@@ -65,7 +64,7 @@ Tauri v2 static JSON manifest (`latest.json`):
   "platforms": {
     "windows-x86_64": {
       "signature": "<contents of Lumen_0.2.0_x64-setup.nsis.zip.sig>",
-      "url": "https://github.com/<owner>/<repo>/releases/download/v0.2.0/Lumen_0.2.0_x64-setup.nsis.zip"
+      "url": "https://github.com/truesformis/lumen/releases/download/v0.2.0/Lumen_0.2.0_x64-setup.exe"
     }
   }
 }
@@ -128,9 +127,9 @@ directly to the manifest; the plugin appends nothing.
    `--config src-tauri/tauri.release.conf.json`; the action builds the NSIS
    installer and updater artifacts, signs them with the repository secrets and
    creates a draft GitHub release with `latest.json` attached.
-4. Point `plugins.updater.endpoints` at the raw `latest.json` URL of that
-   release, for example
-   `https://github.com/<owner>/<repo>/releases/latest/download/latest.json`.
+4. `plugins.updater.endpoints` points to
+   `https://github.com/truesformis/lumen/releases/latest/download/latest.json`,
+   the `latest.json` asset of the latest published release.
 
 Secrets required before the workflow can publish signed builds:
 
@@ -143,9 +142,14 @@ The workflow does not commit keys and fails clearly if the secrets are
 missing. Until the public key and endpoint are added, release builds stay
 functional with updates reported as not configured.
 
-## Remaining configuration outside this repository
+## Release checklist
 
-- Generate and back up the signing key pair.
-- Add the public key and the `latest.json` endpoint to the updater config.
-- Create the GitHub repository secrets and push a `v*` tag to publish the
-  first signed release.
+- Signing key pair, stored outside the repository: `%USERPROFILE%\.tauri\lumen.key`
+  (private), `lumen.key.pub` (public) and `lumen.key.password`. Back them up;
+  updates cannot be signed without them.
+- Repository secrets: `TAURI_SIGNING_PRIVATE_KEY` holds the private key and
+  `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` its password.
+- The GitHub repository must be public, and the release must be published
+  (not a draft) before installed apps can find it.
+- Publish a release: push `main`, push a tag such as `v0.1.0`, wait for the
+  Release workflow, then publish the draft release on GitHub.
