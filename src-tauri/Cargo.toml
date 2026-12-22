@@ -1,6 +1,6 @@
 [package]
 name = "lumen"
-version = "0.1.0"
+version = "0.1.1"
 description = "Lumen — a Spotlight-inspired launcher for Windows 11"
 authors = ["Lumen"]
 edition = "2021"
