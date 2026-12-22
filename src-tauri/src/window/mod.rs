@@ -2,7 +2,8 @@
 //! blur-to-close and native window styling.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
 
@@ -28,9 +29,21 @@ pub const EVENT_OPEN_CLIPBOARD: &str = "lumen://open-clipboard";
 /// and the initial activation cannot close Lumen by accident.
 const SHOW_BLUR_GRACE_MS: u64 = 450;
 
+/// Duration of the animated native resize, in milliseconds.
+const RESIZE_ANIMATION_MS: f64 = 200.0;
+/// Pause between two frames of the animated native resize.
+const RESIZE_FRAME_MS: u64 = 8;
+
 /// Shared mutable state for the current logical content height and blur rules.
 pub struct AppState {
     content_height: AtomicU32,
+    /// Logical height the native window currently shows, in whole pixels.
+    animated_height: AtomicU32,
+    /// Bumped on every resize request and on show/hide, so older animation
+    /// loops stop before their next frame.
+    resize_generation: AtomicU64,
+    /// Serializes native resize calls between the animation loop and `show`.
+    resize_lock: Mutex<()>,
     /// Unix milliseconds before which a focus loss must not hide Lumen.
     ignore_blur_until: AtomicU64,
     /// Number of Lumen-owned native modal dialogs currently open.
@@ -41,6 +54,9 @@ impl Default for AppState {
     fn default() -> Self {
         Self {
             content_height: AtomicU32::new(EMPTY_HEIGHT as u32),
+            animated_height: AtomicU32::new(EMPTY_HEIGHT as u32),
+            resize_generation: AtomicU64::new(0),
+            resize_lock: Mutex::new(()),
             ignore_blur_until: AtomicU64::new(0),
             modal_depth: AtomicU32::new(0),
         }
@@ -216,7 +232,9 @@ pub fn show(app: &AppHandle) {
 
     // Every open starts from the quiet empty state.
     if let Some(state) = app.try_state::<AppState>() {
+        state.resize_generation.fetch_add(1, Ordering::SeqCst);
         state.content_height.store(EMPTY_HEIGHT as u32, Ordering::Relaxed);
+        state.animated_height.store(EMPTY_HEIGHT as u32, Ordering::SeqCst);
         state
             .ignore_blur_until
             .store(now_millis() + SHOW_BLUR_GRACE_MS, Ordering::SeqCst);
@@ -252,6 +270,9 @@ pub fn show(app: &AppHandle) {
 
 /// Hide the window. The process stays alive and keeps its global shortcut.
 pub fn hide(app: &AppHandle) {
+    if let Some(state) = app.try_state::<AppState>() {
+        state.resize_generation.fetch_add(1, Ordering::SeqCst);
+    }
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.hide();
 
@@ -333,11 +354,87 @@ pub fn resize_to_content(app: &AppHandle, height_logical: f64) -> Result<(), Str
         return Ok(());
     }
 
-    if let Err(error) = place_and_center(&window, WINDOW_WIDTH, requested as f64, false) {
-        if let (Some(state), Some(previous)) = (app.try_state::<AppState>(), previous) {
-            state.content_height.store(previous, Ordering::SeqCst);
+    match app.try_state::<AppState>() {
+        Some(state) => {
+            animate_window_height(app, &state, requested as f64);
+            Ok(())
         }
-        return Err(error);
+        None => place_and_center(&window, WINDOW_WIDTH, requested as f64, false).map(|_| ()),
     }
-    Ok(())
+}
+
+/// Animate the window height from the value it currently shows to
+/// `target_logical`, keeping the window centered. A new request bumps
+/// `resize_generation`, so older loops stop before their next frame.
+fn animate_window_height(app: &AppHandle, state: &AppState, target_logical: f64) {
+    let generation = state.resize_generation.fetch_add(1, Ordering::SeqCst) + 1;
+    let app = app.clone();
+    let spawned = std::thread::Builder::new()
+        .name("lumen-window-resize".into())
+        .spawn(move || {
+            let Some(state) = app.try_state::<AppState>() else {
+                return;
+            };
+            let started = Instant::now();
+            let start = {
+                let _guard = state
+                    .resize_lock
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner());
+                state.animated_height.load(Ordering::SeqCst) as f64
+            };
+            let mut last_sent = start.round() as i64;
+
+            loop {
+                let progress =
+                    (started.elapsed().as_secs_f64() * 1000.0 / RESIZE_ANIMATION_MS).clamp(0.0, 1.0);
+                // Cubic ease-out: quick start, soft landing.
+                let eased = 1.0 - (1.0 - progress).powi(3);
+                let current = start + (target_logical - start) * eased;
+                let rounded = current.round() as i64;
+                let done = progress >= 1.0;
+
+                if done || rounded != last_sent {
+                    let _guard = state
+                        .resize_lock
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner());
+                    if state.resize_generation.load(Ordering::SeqCst) != generation {
+                        return;
+                    }
+                    let Some(window) = app.get_webview_window("main") else {
+                        return;
+                    };
+                    if !window.is_visible().unwrap_or(false) {
+                        return;
+                    }
+                    let height = if done {
+                        target_logical
+                    } else {
+                        rounded as f64
+                    };
+                    match place_and_center(&window, WINDOW_WIDTH, height, false) {
+                        Ok(applied) => {
+                            last_sent = rounded;
+                            let shown = if done { applied } else { height };
+                            state
+                                .animated_height
+                                .store(shown.round() as u32, Ordering::SeqCst);
+                        }
+                        Err(error) => {
+                            crate::elog!("lumen: animated resize failed: {error}");
+                            return;
+                        }
+                    }
+                }
+
+                if done {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(RESIZE_FRAME_MS));
+            }
+        });
+    if let Err(error) = spawned {
+        crate::elog!("lumen: could not start resize animation: {error}");
+    }
 }
