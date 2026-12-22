@@ -53,4 +53,5 @@ jobs:
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: true
+          updaterJsonPreferNsis: true
           args: --config src-tauri/tauri.release.conf.json

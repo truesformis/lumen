@@ -235,8 +235,20 @@ fn duplicate_start_menu_shortcuts_are_deduplicated_and_invalid_ones_skipped() {
     let work = merged.iter().find(|a| a.arguments == "--work").unwrap();
     let safe = merged.iter().find(|a| a.arguments == "--safe").unwrap();
     assert_eq!(work.name, "Fake App");
-    assert_eq!(work.target_path, exe.to_string_lossy());
-    assert_eq!(work.working_dir.as_deref(), Some(work_dir.to_string_lossy().as_ref()));
+    // Compare canonical paths: the shell resolves 8.3 short names (for example
+    // RUNNER~1) to their long form, while temp_dir() keeps the short form.
+    assert_eq!(
+        fs::canonicalize(&work.target_path).unwrap(),
+        fs::canonicalize(&exe).unwrap(),
+        "resolved target must match the fake executable"
+    );
+    assert_eq!(
+        work.working_dir
+            .as_deref()
+            .map(|dir| fs::canonicalize(dir).unwrap()),
+        Some(fs::canonicalize(&work_dir).unwrap()),
+        "resolved working directory must match the fake app folder"
+    );
     assert!(work
         .discovery_source
         .split(',')
