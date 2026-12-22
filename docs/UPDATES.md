@@ -126,7 +126,7 @@ directly to the manifest; the plugin appends nothing.
 3. Runs `tauri-apps/tauri-action@v0` with
    `--config src-tauri/tauri.release.conf.json`; the action builds the NSIS
    installer and updater artifacts, signs them with the repository secrets and
-   creates a draft GitHub release with `latest.json` attached.
+   publishes a GitHub release with `latest.json` attached.
 4. `plugins.updater.endpoints` points to
    `https://github.com/truesformis/lumen/releases/latest/download/latest.json`,
    the `latest.json` asset of the latest published release.
@@ -151,5 +151,5 @@ functional with updates reported as not configured.
   `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` its password.
 - The GitHub repository must be public, and the release must be published
   (not a draft) before installed apps can find it.
-- Publish a release: push `main`, push a tag such as `v0.1.0`, wait for the
-  Release workflow, then publish the draft release on GitHub.
+- Publish a release: push `main` and a tag such as `v0.1.0`. The Release
+  workflow builds, signs and publishes the GitHub release with `latest.json`.
