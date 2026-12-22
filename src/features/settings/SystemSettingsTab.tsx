@@ -6,6 +6,7 @@ import {
   isTauriRuntime,
   listenToUpdateAvailable,
   listenToUpdateProgress,
+  openResult,
 } from "../../services/windowService";
 import type {
   SettingsOverview,
@@ -13,6 +14,9 @@ import type {
   UpdateProgress,
   UpdateStatus,
 } from "../../types";
+
+const PRIVACY_URL =
+  "https://github.com/truesformis/lumen/blob/main/PRIVACY.md";
 
 interface SystemSettingsTabProps {
   overview: SettingsOverview;
@@ -313,6 +317,17 @@ export function SystemSettingsTab({
         <div className="settings-rowhint settings-rowhint--block">
           {t("system.privacyOnline")}
         </div>
+        <button
+          type="button"
+          className="settings-link"
+          onClick={() => {
+            void openResult("PRIVACY.md", PRIVACY_URL).catch((error) =>
+              console.error("Lumen: open privacy policy failed", error),
+            );
+          }}
+        >
+          {t("system.privacyOpen")}
+        </button>
       </section>
 
       <section className="settings-section">
