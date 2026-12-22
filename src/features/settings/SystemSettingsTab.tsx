@@ -306,6 +306,16 @@ export function SystemSettingsTab({
       </section>
 
       <section className="settings-section">
+        <div className="settings-section-title">{t("system.privacy")}</div>
+        <div className="settings-rowhint settings-rowhint--block">
+          {t("system.privacyLocal")}
+        </div>
+        <div className="settings-rowhint settings-rowhint--block">
+          {t("system.privacyOnline")}
+        </div>
+      </section>
+
+      <section className="settings-section">
         <div className="settings-section-title">Maintenance</div>
         <div className="settings-status-row">
           <div className="min-w-0">

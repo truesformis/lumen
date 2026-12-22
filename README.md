@@ -230,6 +230,10 @@ Lumen uses the official Tauri updater plugin (`tauri-plugin-updater`). Settings 
 
 No signing key or release endpoint is committed. Without them the backend reports `not_configured`, makes no network request, and the tab explains what is missing. Signing keys, the `latest.json` manifest, updater artifacts, the GitHub release workflow and key management are documented in `docs/UPDATES.md`; `src-tauri/tauri.release.conf.json` enables updater artifacts and `.github/workflows/release.yml` builds signed drafts on version tags when the signing secrets exist.
 
+## Privacy
+
+Lumen keeps its file index, clipboard history, usage history and settings on the PC. Data goes online only for web searches, exchange rates, update checks and enabled network extensions. The full policy is in [`PRIVACY.md`](PRIVACY.md) (English, Italian, German).
+
 ## Roadmap
 
 The following items are planned and are **not implemented yet**:
