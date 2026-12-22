@@ -16,6 +16,10 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Full history and tags: release notes fall back to the commits
+          # since the previous tag when docs/releases/<tag>.md is missing.
+          fetch-depth: 0
 
       - uses: actions/setup-node@v4
         with:
@@ -41,6 +45,11 @@ jobs:
             exit 1
           fi
 
+      - name: Prepare release notes
+        id: notes
+        shell: bash
+        run: node .github/scripts/release-notes.mjs "$GITHUB_REF_NAME"
+
       - name: Build and publish release
         uses: tauri-apps/tauri-action@v0
         env:
@@ -50,6 +59,9 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: "Lumen ${{ github.ref_name }}"
+          # tauri-action writes releaseBody into the GitHub release and into
+          # the notes field of latest.json (shown in the app).
+          releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: true

@@ -74,6 +74,19 @@ Host `latest.json` at an HTTPS URL and put that URL in
 `plugins.updater.endpoints` (or `LUMEN_UPDATER_ENDPOINTS`). The URL must point
 directly to the manifest; the plugin appends nothing.
 
+### Release notes in the manifest
+
+`notes` carries the release notes. The Release workflow reads
+`docs/releases/<tag>.md` or, if that file is missing, lists the commit subjects
+since the previous tag. It passes the text to `tauri-action` as `releaseBody`,
+so the same notes go into the GitHub release body and into `notes` of
+`latest.json`. The app shows this field in Settings → System under Release
+notes (up to 4,000 characters).
+
+Because the app displays `notes` as plain text, write the notes file in simple
+Markdown: short paragraphs and `- ` bullets, without headings, bold, inline
+code or links. See `docs/releases/README.md`.
+
 ## Signing configuration
 
 1. Generate a key pair once (keep the private key out of the repository):
@@ -121,13 +134,21 @@ directly to the manifest; the plugin appends nothing.
 `.github/workflows/release.yml` runs on `v*` tags (and manually) on
 `windows-latest`:
 
-1. Checks out the repository, installs Node.js 20 and stable Rust (MSVC).
+1. Checks out the repository with full history and tags, installs Node.js 20
+   and stable Rust (MSVC).
 2. Runs `npm ci`, the frontend build and the Rust tests.
-3. Runs `tauri-apps/tauri-action@v0` with
-   `--config src-tauri/tauri.release.conf.json`; the action builds the NSIS
-   installer and updater artifacts, signs them with the repository secrets and
-   publishes a GitHub release with `latest.json` attached.
-4. `plugins.updater.endpoints` points to
+3. Runs `.github/scripts/release-notes.mjs`: it reads `docs/releases/<tag>.md`
+   or, when that file is missing, lists the commit subjects since the previous
+   tag, and exposes the text as the step output `body`.
+4. Runs `tauri-apps/tauri-action@v0` with
+   `--config src-tauri/tauri.release.conf.json` and passes the notes as
+   `releaseBody`; the action builds the NSIS installer and updater artifacts,
+   signs them with the repository secrets and publishes a GitHub release with
+   `Lumen_<version>_x64-setup.exe`, its `.sig` file and `latest.json`. The
+   action writes `releaseBody` into the release body and into `notes` of
+   `latest.json`, so the app shows the notes under Release notes during an
+   update.
+5. `plugins.updater.endpoints` points to
    `https://github.com/truesformis/lumen/releases/latest/download/latest.json`,
    the `latest.json` asset of the latest published release.
 
@@ -139,8 +160,9 @@ Secrets required before the workflow can publish signed builds:
 | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Password of the private key |
 
 The workflow does not commit keys and fails clearly if the secrets are
-missing. Until the public key and endpoint are added, release builds stay
-functional with updates reported as not configured.
+missing. The public key and endpoint are configured in
+`src-tauri/tauri.conf.json`; a build reports `not_configured` only when no key
+or endpoint is set.
 
 ## Release checklist
 
@@ -151,5 +173,11 @@ functional with updates reported as not configured.
   `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` its password.
 - The GitHub repository must be public, and the release must be published
   (not a draft) before installed apps can find it.
-- Publish a release: push `main` and a tag such as `v0.1.0`. The Release
-  workflow builds, signs and publishes the GitHub release with `latest.json`.
+- Release notes: write `docs/releases/<tag>.md` (simple Markdown) and commit it
+  before pushing the tag. The workflow uses it for the GitHub release body and
+  for the `notes` field of `latest.json`, which the app shows during updates.
+  If the file is missing, the workflow lists the commit subjects since the
+  previous tag.
+- Publish a release: push `main` and a tag such as `v0.1.3`. The Release
+  workflow builds, signs and publishes the GitHub release with `latest.json`
+  and its release notes.
