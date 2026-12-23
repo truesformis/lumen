@@ -4,6 +4,10 @@ A native Windows desktop launcher inspired by macOS Spotlight.
 
 Lumen opens from a global keyboard shortcut, searches installed applications and an indexed set of local files and folders, and acts on the selected result without leaving the keyboard. Everything runs locally on the PC.
 
+![Lumen — Your whole PC, one shortcut away](docs/community/lumen-card.jpg)
+
+![Lumen search panel with the search field and the Quick Look hint](site/public/assets/panel.png)
+
 - **Website:** [lumen-4windows.freebuff.site](https://lumen-4windows.freebuff.site)
 - **Download:** [GitHub Releases](https://github.com/truesformis/lumen/releases/latest) — latest Windows 11 installer
 - **Community:** [Lumen on Freebuff Community](https://freebuff.com/community/p/lumen-windows-11-search-bar)
@@ -246,6 +250,10 @@ The updater is configured in `src-tauri/tauri.conf.json`: it embeds the project'
 ## Privacy
 
 Lumen keeps its file index, clipboard history, usage history and settings on the PC. Data goes online only for web searches, exchange rates, update checks and enabled network extensions. The full policy is in [`PRIVACY.md`](PRIVACY.md) (English, Italian, German).
+
+## License
+
+Lumen is released under the [MIT License](LICENSE). © 2026 Andrea Formisano.
 
 ## Roadmap
 

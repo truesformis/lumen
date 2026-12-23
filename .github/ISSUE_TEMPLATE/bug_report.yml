@@ -1,0 +1,72 @@
+name: Bug report
+description: Report a problem with Lumen.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve Lumen. Do not paste secrets, API keys or personal file contents.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Describe the problem in a few sentences.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Press Alt + Space
+        2. Type ...
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Lumen version
+      description: Shown in Settings → System.
+      placeholder: 0.1.2
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      description: Run winver to see it.
+      placeholder: Windows 11 23H2 (22631)
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Search
+        - Files and actions
+        - Quick Look
+        - Clipboard history
+        - Calculator, units or currency
+        - Web search and extensions
+        - Settings
+        - Updates
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots (optional)
+      description: Logs are in %APPDATA%\com.lumen.launcher\logs. Remove personal data before posting.
+      render: text
+    validations:
+      required: false

@@ -3,6 +3,7 @@
   "private": true,
   "version": "0.1.2",
   "description": "Lumen — a Spotlight-inspired launcher for Windows 11",
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "dev": "vite",
