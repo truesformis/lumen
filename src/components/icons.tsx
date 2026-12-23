@@ -283,3 +283,19 @@ export function RefreshIcon({ className }: IconProps) {
     </Svg>
   );
 }
+
+export function CheckIcon({ className }: IconProps) {
+  return (
+    <Svg className={className} strokeWidth={2.2}>
+      <path d="m5 12.6 4.4 4.4L19 7.2" />
+    </Svg>
+  );
+}
+
+export function ArrowRightIcon({ className }: IconProps) {
+  return (
+    <Svg className={className} strokeWidth={2.1}>
+      <path d="M4.8 12h14.2M13.2 6.2 19 12l-5.8 5.8" />
+    </Svg>
+  );
+}

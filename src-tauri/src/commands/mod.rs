@@ -29,6 +29,7 @@ pub struct Bootstrap {
     pub window_visible: bool,
     pub hotkey: hotkeys::HotkeyStatus,
     pub index_status: crate::indexing::IndexStatus,
+    pub welcome_pending: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -79,11 +80,17 @@ pub fn frontend_ready(
     window: WebviewWindow,
     app: AppHandle,
     manager: tauri::State<'_, Arc<IndexManager>>,
+    db: tauri::State<'_, Arc<Database>>,
 ) -> Bootstrap {
+    let welcome_pending = {
+        let conn = db.reader();
+        !crate::preferences::load_general(&conn).welcome_completed
+    };
     Bootstrap {
         window_visible: window.is_visible().unwrap_or(false),
         hotkey: hotkeys::status(&app),
         index_status: manager.status(),
+        welcome_pending,
     }
 }
 

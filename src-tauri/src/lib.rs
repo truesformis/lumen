@@ -255,12 +255,13 @@ pub fn run() {
             updater::schedule_auto_check(app.handle().clone(), db.clone());
 
             // Open on launch unless the user chose to start minimized or this
-            // launch came from the Windows startup entry.
+            // launch came from the Windows startup entry. The first-run
+            // welcome opens once even when "Start minimized" is on.
             let general = {
                 let conn = db.reader();
                 preferences::load_general(&conn)
             };
-            if !general.start_minimized && !preferences::launched_by_autostart() {
+            if preferences::should_show_on_startup(&general, preferences::launched_by_autostart()) {
                 window::show(app.handle());
             }
 

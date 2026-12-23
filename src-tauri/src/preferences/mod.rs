@@ -19,6 +19,9 @@ pub const KEY_THEME: &str = "general.theme";
 pub const KEY_LANGUAGE: &str = "general.language";
 pub const KEY_CLOSE_BEHAVIOR: &str = "general.close_behavior";
 pub const KEY_RESET_QUERY: &str = "general.reset_query_on_open";
+/// First-run welcome state. It lives under a prefix outside SETTINGS_PREFIXES
+/// so Reset settings does not replay the onboarding screen.
+pub const KEY_WELCOME_COMPLETED: &str = "onboarding.welcome_completed";
 
 pub const KEY_RESULT_LIMIT: &str = "search.result_limit";
 pub const KEY_EXCLUDED_TYPES: &str = "search.excluded_types";
@@ -64,6 +67,9 @@ pub struct GeneralSettings {
     /// "hide" (stay in background) or "quit"
     pub close_behavior: String,
     pub reset_query_on_open: bool,
+    /// True after the first-run welcome screen has been completed.
+    #[serde(default)]
+    pub welcome_completed: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -100,6 +106,7 @@ pub struct GeneralPatch {
     pub language: Option<String>,
     pub close_behavior: Option<String>,
     pub reset_query_on_open: Option<bool>,
+    pub welcome_completed: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -205,6 +212,7 @@ pub fn load_general(conn: &Connection) -> GeneralSettings {
         language,
         close_behavior,
         reset_query_on_open: settings::get_bool(conn, KEY_RESET_QUERY, true),
+        welcome_completed: settings::get_bool(conn, KEY_WELCOME_COMPLETED, false),
     }
 }
 
@@ -222,6 +230,7 @@ pub fn save_general(conn: &Connection, value: &GeneralSettings) -> Result<(), St
         &normalize_close_behavior(&value.close_behavior)?,
     )?;
     settings::set_bool(conn, KEY_RESET_QUERY, value.reset_query_on_open)?;
+    settings::set_bool(conn, KEY_WELCOME_COMPLETED, value.welcome_completed)?;
     Ok(())
 }
 
@@ -436,6 +445,13 @@ pub fn launched_by_autostart() -> bool {
     std::env::args().any(|arg| arg == "--autostart")
 }
 
+/// True when the main window should open on startup. The first-run welcome
+/// opens once even when "Start minimized" is on; a background autostart task
+/// never opens the window.
+pub fn should_show_on_startup(general: &GeneralSettings, launched_by_autostart: bool) -> bool {
+    !launched_by_autostart && (!general.welcome_completed || !general.start_minimized)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -503,9 +519,11 @@ mod tests {
         assert!(defaults.start_minimized);
         assert!(defaults.reset_query_on_open);
         assert!(defaults.clipboard_shortcut.is_empty());
+        assert!(!defaults.welcome_completed);
 
         let mut next = defaults.clone();
         next.theme = "light".into();
+        next.welcome_completed = true;
         next.language = "de".into();
         next.close_behavior = "quit".into();
         next.start_minimized = false;
@@ -521,5 +539,27 @@ mod tests {
         assert_eq!(loaded.shortcut, "Ctrl+Shift+KeyK");
         assert_eq!(loaded.clipboard_shortcut, "Ctrl+Alt+KeyC");
         assert_eq!(loaded.toggle_shortcut, "Ctrl+Alt+Space");
+        assert!(loaded.welcome_completed);
+    }
+
+    #[test]
+    fn first_run_welcome_controls_startup_visibility() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::database::schema::init(&conn).unwrap();
+        let mut general = load_general(&conn);
+
+        // First run: the welcome opens even when "Start minimized" is on.
+        assert!(general.start_minimized);
+        assert!(!general.welcome_completed);
+        assert!(should_show_on_startup(&general, false));
+        // A background autostart task never opens the window.
+        assert!(!should_show_on_startup(&general, true));
+
+        // After the welcome, a minimized launch stays hidden.
+        general.welcome_completed = true;
+        assert!(!should_show_on_startup(&general, false));
+        general.start_minimized = false;
+        assert!(should_show_on_startup(&general, false));
+        assert!(!should_show_on_startup(&general, true));
     }
 }

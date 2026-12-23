@@ -192,6 +192,7 @@ export interface Bootstrap {
   windowVisible: boolean;
   hotkey: HotkeyStatus;
   indexStatus: IndexStatus;
+  welcomePending: boolean;
 }
 
 export interface OpenOutcome {
@@ -432,6 +433,7 @@ export interface GeneralSettings {
   language: LocaleId;
   closeBehavior: "hide" | "quit";
   resetQueryOnOpen: boolean;
+  welcomeCompleted: boolean;
 }
 
 export type LocaleId = "en" | "it" | "de";
@@ -486,6 +488,7 @@ export interface GeneralPatch {
   language?: LocaleId;
   closeBehavior?: "hide" | "quit";
   resetQueryOnOpen?: boolean;
+  welcomeCompleted?: boolean;
 }
 
 export interface SearchPatch {

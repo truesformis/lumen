@@ -64,6 +64,9 @@ pub fn app_settings_update_general(
     if let Some(value) = patch.reset_query_on_open {
         next.reset_query_on_open = value;
     }
+    if let Some(value) = patch.welcome_completed {
+        next.welcome_completed = value;
+    }
 
     let mut shortcut_changed = false;
     if let Some(shortcut) = patch.shortcut {

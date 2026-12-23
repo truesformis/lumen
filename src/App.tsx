@@ -29,6 +29,7 @@ import {
   SettingsPanel,
   type SettingsTab,
 } from "./features/settings/SettingsPanel";
+import { WelcomePanel } from "./features/welcome/WelcomePanel";
 import { useExtensionSearch } from "./features/extensions/useExtensionSearch";
 import { mapSmartResult } from "./features/smart/smartModel";
 import { useSmartSearch } from "./features/smart/useSmartSearch";
@@ -124,6 +125,8 @@ export default function App() {
   const [refreshKey, setRefreshKey] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
+  const [overview, setOverview] = useState<SettingsOverview | null>(null);
+  const [welcomeOpen, setWelcomeOpen] = useState(false);
   const [checkUpdatesSignal, setCheckUpdatesSignal] = useState(0);
   const [clipboardOpen, setClipboardOpen] = useState(false);
   const [currencyVersion, setCurrencyVersion] = useState(0);
@@ -189,7 +192,8 @@ export default function App() {
     [showToast],
   );
 
-  const mainSearchActive = !settingsOpen && !clipboardOpen;
+  const welcomeView = welcomeOpen && !settingsOpen && !clipboardOpen;
+  const mainSearchActive = !settingsOpen && !clipboardOpen && !welcomeOpen;
   const { query: searchQuery, pending: queryPending } = useDebouncedQuery(
     query,
     SEARCH_DEBOUNCE_MS,
@@ -306,6 +310,7 @@ export default function App() {
   const applyOverview = useCallback(
     (next: SettingsOverview) => {
       generalRef.current = next.general;
+      setOverview(next);
       setPreference(next.general.theme);
       setLocale(next.general.language);
     },
@@ -606,6 +611,11 @@ export default function App() {
       inputRef.current?.focus({ preventScroll: true });
     });
   }, []);
+
+  const handleWelcomeFinish = useCallback(() => {
+    setWelcomeOpen(false);
+    focusSearchInput();
+  }, [focusSearchInput]);
 
   const closeSettings = useCallback(() => {
     setSettingsOpen(false);
@@ -1108,9 +1118,12 @@ export default function App() {
 
         lumenApi
           .appSettingsGet()
-          .then((overview) => {
+          .then((loaded) => {
             if (!disposed) {
-              applyOverview(overview);
+              applyOverview(loaded);
+              if (!loaded.general.welcomeCompleted) {
+                setWelcomeOpen(true);
+              }
             }
           })
           .catch((error) => console.error("Lumen: app_settings_get failed", error));
@@ -1121,6 +1134,9 @@ export default function App() {
         }
         setIndexStatus(boot.indexStatus);
         lastCompletedRef.current = boot.indexStatus.lastCompleted;
+        if (boot.welcomePending) {
+          setWelcomeOpen(true);
+        }
 
         if (!boot.hotkey.registered) {
           hotkeyWarningRef.current =
@@ -1242,6 +1258,7 @@ export default function App() {
       visible &&
       !settingsOpen &&
       !clipboardOpen &&
+      !welcomeOpen &&
       !dialog &&
       !commandDialog &&
       !menu &&
@@ -1260,6 +1277,7 @@ export default function App() {
       visible &&
       !settingsOpen &&
       !clipboardOpen &&
+      !welcomeOpen &&
       !dialog &&
       !commandDialog &&
       !menu,
@@ -1274,6 +1292,7 @@ export default function App() {
       canPreviewResult(selected) &&
       !settingsOpen &&
       !clipboardOpen &&
+      !welcomeOpen &&
       !dialog &&
       !menu,
     onToggleQuickLook: handleToggleQuickLook,
@@ -1406,29 +1425,59 @@ export default function App() {
                 transition: SHELL_CLOSE_TRANSITION,
               }}
             >
-              <SearchBar
-                query={query}
-                onQueryChange={handleQueryChange}
-                inputRef={inputRef}
-                activeResultId={
-                  !settingsOpen && !clipboardOpen && selected
-                    ? `lumen-result-${selected.id}`
-                    : undefined
-                }
-                themePreference={preference}
-                themeLabel={t(themeKey(preference))}
-                nextThemeLabel={t(themeKey(nextPreference))}
-                onCycleTheme={handleCycleTheme}
-                loading={searching}
-                settingsOpen={settingsOpen}
-                onToggleSettings={toggleSettings}
-                clipboardOpen={clipboardOpen}
-                onToggleClipboard={toggleClipboard}
-              />
+              {!welcomeView && (
+                <SearchBar
+                  query={query}
+                  onQueryChange={handleQueryChange}
+                  inputRef={inputRef}
+                  activeResultId={
+                    !settingsOpen && !clipboardOpen && selected
+                      ? `lumen-result-${selected.id}`
+                      : undefined
+                  }
+                  themePreference={preference}
+                  themeLabel={t(themeKey(preference))}
+                  nextThemeLabel={t(themeKey(nextPreference))}
+                  onCycleTheme={handleCycleTheme}
+                  loading={searching}
+                  settingsOpen={settingsOpen}
+                  onToggleSettings={toggleSettings}
+                  clipboardOpen={clipboardOpen}
+                  onToggleClipboard={toggleClipboard}
+                />
+              )}
 
               <div className="relative z-10">
                 <AnimatePresence mode="popLayout" initial={false}>
-                  {settingsOpen ? (
+                  {welcomeView ? (
+                    overview ? (
+                      <motion.div
+                        key="welcome"
+                        initial={{ opacity: 0, y: -4 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0 }}
+                        transition={{ duration: 0.16, ease: EASE_OUT }}
+                      >
+                        <WelcomePanel
+                          indexStatus={indexStatus}
+                          overview={overview}
+                          onUpdated={applyOverview}
+                          onFinish={handleWelcomeFinish}
+                          onToast={showToast}
+                        />
+                      </motion.div>
+                    ) : (
+                      <motion.div
+                        key="welcome-loading"
+                        className="welcome-loading"
+                        initial={{ opacity: 0 }}
+                        animate={{ opacity: 1 }}
+                        exit={{ opacity: 0 }}
+                      >
+                        <span className="lumen-spinner" aria-hidden="true" />
+                      </motion.div>
+                    )
+                  ) : settingsOpen ? (
                     <motion.div
                       key="settings"
                       initial={{ opacity: 0, y: -4 }}
@@ -1532,6 +1581,7 @@ export default function App() {
               {hasQuery &&
                 !settingsOpen &&
                 !clipboardOpen &&
+                !welcomeOpen &&
                 !dialog &&
                 selected && (
                   <ActionBar
