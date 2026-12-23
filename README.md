@@ -4,7 +4,7 @@ A native Windows desktop launcher inspired by macOS Spotlight.
 
 Lumen opens from a global keyboard shortcut, searches installed applications and an indexed set of local files and folders, and acts on the selected result without leaving the keyboard. Everything runs locally on the PC.
 
-- **Website:** [lumen-s96913.freebuff.site](https://lumen-s96913.freebuff.site)
+- **Website:** [lumen-4windows.freebuff.site](https://lumen-4windows.freebuff.site)
 - **Download:** [GitHub Releases](https://github.com/truesformis/lumen/releases/latest) — latest Windows 11 installer
 - **Community:** [Lumen on Freebuff Community](https://freebuff.com/community/p/lumen-windows-11-search-bar)
 
@@ -95,7 +95,7 @@ Lumen stores its index, usage history, settings, extension enable state and encr
 
 The presentation page is a static site in `site/public/` (HTML, CSS, JavaScript and images). `site/worker.js` is a small Worker that serves those files, and `deploy.json` in the repository root is the manifest Freebuff Sites uses to deploy Preview and Production. `site/site.manifest.json` is the same manifest with paths relative to `site/`, and `site/SITE_ID.txt` records the Freebuff Sites site id.
 
-- **Live site:** [lumen-s96913.freebuff.site](https://lumen-s96913.freebuff.site)
+- **Live site:** [lumen-4windows.freebuff.site](https://lumen-4windows.freebuff.site)
 - **Community listing:** [Lumen — Windows 11 search bar](https://freebuff.com/community/p/lumen-windows-11-search-bar)
 
 ## Architecture
