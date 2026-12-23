@@ -6,7 +6,7 @@ Lumen opens from a global keyboard shortcut, searches installed applications and
 
 - **Website:** [lumen-s96913.freebuff.site](https://lumen-s96913.freebuff.site)
 - **Download:** [GitHub Releases](https://github.com/truesformis/lumen/releases/latest) — latest Windows 11 installer
-- **Community:** [Lumen on Freebuff Community](https://freebuff.com/community/p/01a29f11-66f9-701f-b511-cc7cb35869cf)
+- **Community:** [Lumen on Freebuff Community](https://freebuff.com/community/p/lumen-windows-11-search-bar)
 
 ## Features
 
@@ -96,7 +96,7 @@ Lumen stores its index, usage history, settings, extension enable state and encr
 The presentation page is a static site in `site/public/` (HTML, CSS, JavaScript and images). `site/worker.js` is a small Worker that serves those files, and `deploy.json` in the repository root is the manifest Freebuff Sites uses to deploy Preview and Production. `site/site.manifest.json` is the same manifest with paths relative to `site/`, and `site/SITE_ID.txt` records the Freebuff Sites site id.
 
 - **Live site:** [lumen-s96913.freebuff.site](https://lumen-s96913.freebuff.site)
-- **Community listing:** [Lumen — Windows 11 search bar](https://freebuff.com/community/p/01a29f11-66f9-701f-b511-cc7cb35869cf)
+- **Community listing:** [Lumen — Windows 11 search bar](https://freebuff.com/community/p/lumen-windows-11-search-bar)
 
 ## Architecture
 
