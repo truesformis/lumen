@@ -35,7 +35,7 @@ body:
     attributes:
       label: Lumen version
       description: Shown in Settings → System.
-      placeholder: 0.1.2
+      placeholder: 0.1.3
     validations:
       required: true
   - type: input

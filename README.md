@@ -71,7 +71,7 @@ Lumen targets Windows 11 (x64). Building it requires:
 
 ## Installation
 
-Prebuilt installers are available on [GitHub Releases](https://github.com/truesformis/lumen/releases/latest). The current release is **v0.1.2** (`Lumen_0.1.2_x64-setup.exe`).
+Prebuilt installers are available on [GitHub Releases](https://github.com/truesformis/lumen/releases/latest). The current release is **v0.1.3** (`Lumen_0.1.3_x64-setup.exe`).
 
 From the repository folder in PowerShell:
 
@@ -247,7 +247,7 @@ Settings → Extensions lists every extension with icon, name, version, author, 
 
 Lumen uses the official Tauri updater plugin (`tauri-plugin-updater`). Settings → System shows the current version and updater state, checks manually, downloads with progress, verifies the signature and starts the passive NSIS installer; a newer version can be postponed. The tray menu offers Check for Updates. User data stays in `%APPDATA%\com.lumen.launcher` and is preserved by the installer.
 
-The updater is configured in `src-tauri/tauri.conf.json`: it embeds the project's Ed25519 public signing key and reads `https://github.com/truesformis/lumen/releases/latest/download/latest.json`. The private signing key and its password are stored only as GitHub Actions repository secrets (`TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`) and are never committed. On each `v*` tag, `.github/workflows/release.yml` runs the frontend build and Rust tests, builds the NSIS installer with `src-tauri/tauri.release.conf.json`, signs the installer, and publishes the GitHub release with the installer, its `.sig` file and `latest.json`. Releases v0.1.0, v0.1.1 and v0.1.2 are published; `latest.json` currently serves version 0.1.2. The backend still reports `not_configured` when no public key or endpoint is configured. Release notes come from `docs/releases/<tag>.md` (simple Markdown): the workflow puts them in the GitHub release body and in the `notes` field of `latest.json`, which Settings → System shows under Release notes. Key management, the manifest format and the release checklist are documented in `docs/UPDATES.md`.
+The updater is configured in `src-tauri/tauri.conf.json`: it embeds the project's Ed25519 public signing key and reads `https://github.com/truesformis/lumen/releases/latest/download/latest.json`. The private signing key and its password are stored only as GitHub Actions repository secrets (`TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`) and are never committed. On each `v*` tag, `.github/workflows/release.yml` runs the frontend build and Rust tests, builds the NSIS installer with `src-tauri/tauri.release.conf.json`, signs the installer, and publishes the GitHub release with the installer, its `.sig` file and `latest.json`. Releases v0.1.0 through v0.1.3 are published; `latest.json` currently serves version 0.1.3. The backend still reports `not_configured` when no public key or endpoint is configured. Release notes come from `docs/releases/<tag>.md` (simple Markdown): the workflow puts them in the GitHub release body and in the `notes` field of `latest.json`, which Settings → System shows under Release notes. Key management, the manifest format and the release checklist are documented in `docs/UPDATES.md`.
 
 ## Privacy
 
