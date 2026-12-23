@@ -4,6 +4,8 @@ A native Windows desktop launcher inspired by macOS Spotlight.
 
 Lumen opens from a global keyboard shortcut, searches installed applications and an indexed set of local files and folders, and acts on the selected result without leaving the keyboard. Everything runs locally on the PC.
 
+![Lumen demo: type budget to find files, type 125 * 34 to get 4,250, then type 10 km to miles to get 6.213712 miles](site/public/assets/lumen-demo.gif)
+
 ![Lumen — Your whole PC, one shortcut away](docs/community/lumen-card.jpg)
 
 ![Lumen search panel with the search field and the Quick Look hint](site/public/assets/panel.png)

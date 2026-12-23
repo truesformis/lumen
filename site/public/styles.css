@@ -819,6 +819,34 @@ h2 {
   margin-bottom: 42px;
 }
 
+/* ---------- Demo ---------- */
+
+.section--demo {
+  padding: 64px 0 0;
+}
+
+.demo-head {
+  margin-inline: auto;
+  margin-bottom: 34px;
+  text-align: center;
+}
+
+.demo-gif {
+  margin: 0 auto;
+  width: min(100%, 595px);
+  border: 1px solid var(--line-strong);
+  border-radius: 22px;
+  overflow: hidden;
+  background: #0b0e16;
+  box-shadow: 0 34px 70px -30px rgba(0, 0, 0, 0.8);
+}
+
+.demo-gif img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
 /* ---------- Bento features ---------- */
 
 .bento {
