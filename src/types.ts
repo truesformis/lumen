@@ -388,7 +388,7 @@ export interface WebResultBackend {
 }
 
 export interface WebSearchResponse {
-  /** "ok", "disabled", "needs_key" or "error" */
+  /** "ok", "disabled", "needs_key", "skipped" or "error" */
   status: string;
   message: string | null;
   provider: string;

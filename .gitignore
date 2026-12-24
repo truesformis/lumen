@@ -58,3 +58,6 @@ Thumbs.db
 Desktop.ini
 $RECYCLE.BIN/
 /freebuff-sites-build/
+
+# Security Guardian generated reports
+.security-guardian/reports/

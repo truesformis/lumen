@@ -1739,7 +1739,7 @@ fn trigger_remainder_original(query: &str, trigger: &str) -> Option<String> {
 /// Failures are isolated per provider and never abort other results.
 pub fn search(db: &Database, state: &ExtensionsState, query: &str, _lang: &str) -> Vec<WebResult> {
     let normalized = normalize_trigger(query);
-    if normalized.is_empty() {
+    if normalized.is_empty() || crate::websearch::looks_sensitive(query) {
         return Vec::new();
     }
     let mut results: Vec<WebResult> = Vec::new();

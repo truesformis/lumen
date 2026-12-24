@@ -62,6 +62,7 @@ const en = {
 
   "web.searching": "Searching the web…",
   "web.off": "Web search is off.",
+  "web.skippedSensitive": "Web search skipped: the query looks like a password, key or personal data.",
   "web.needsKey": "Add a Brave Search API key in Settings to see web results.",
   "web.failed": "Web search failed. Check your internet connection.",
   "web.empty": "No web results.",
@@ -413,6 +414,7 @@ const it: Partial<Record<StringKey, string>> = {
   "currency.fetched": "scaricati il {time}",
   "web.searching": "Ricerca sul web…",
   "web.off": "La ricerca web è disattivata.",
+  "web.skippedSensitive": "Ricerca web saltata: la query sembra una password, una chiave o un dato personale.",
   "web.needsKey": "Aggiungi una chiave API di Brave Search nelle Impostazioni per vedere i risultati web.",
   "web.failed": "Ricerca web non riuscita. Controlla la connessione a Internet.",
   "web.empty": "Nessun risultato web.",
@@ -757,6 +759,7 @@ const de: Partial<Record<StringKey, string>> = {
   "currency.fetched": "abgerufen am {time}",
   "web.searching": "Web wird durchsucht…",
   "web.off": "Die Websuche ist ausgeschaltet.",
+  "web.skippedSensitive": "Websuche übersprungen: Die Eingabe sieht wie ein Passwort, ein Schlüssel oder eine persönliche Angabe aus.",
   "web.needsKey": "Füge in den Einstellungen einen Brave-Search-API-Schlüssel hinzu, um Webergebnisse zu sehen.",
   "web.failed": "Websuche fehlgeschlagen. Prüfe die Internetverbindung.",
   "web.empty": "Keine Webergebnisse.",

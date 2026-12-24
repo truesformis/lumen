@@ -643,6 +643,178 @@ fn response_base(provider: &str, lang: Lang) -> WebSearchResponse {
     }
 }
 
+fn luhn_valid(digits: &[u8]) -> bool {
+    if digits.len() < 13 || digits.len() > 19 {
+        return false;
+    }
+    let mut sum = 0u32;
+    let mut double = false;
+    for digit in digits.iter().rev() {
+        let mut value = (*digit - b'0') as u32;
+        if double {
+            value *= 2;
+            if value > 9 {
+                value -= 9;
+            }
+        }
+        sum += value;
+        double = !double;
+    }
+    sum % 10 == 0
+}
+
+fn looks_like_card(token: &str) -> bool {
+    if token.is_empty()
+        || token
+            .chars()
+            .any(|c| !(c.is_ascii_digit() || matches!(c, ' ' | '-')))
+    {
+        return false;
+    }
+    let digits: Vec<u8> = token
+        .chars()
+        .filter(|c| c.is_ascii_digit())
+        .map(|c| c as u8)
+        .collect();
+    luhn_valid(&digits)
+}
+
+fn looks_like_iban(text: &str) -> bool {
+    let compact: String = text
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+        .to_ascii_uppercase();
+    if !(15..=34).contains(&compact.len()) {
+        return false;
+    }
+    let bytes = compact.as_bytes();
+    if !(bytes[0].is_ascii_alphabetic()
+        && bytes[1].is_ascii_alphabetic()
+        && bytes[2].is_ascii_digit()
+        && bytes[3].is_ascii_digit()
+        && bytes.iter().all(|b| b.is_ascii_alphanumeric()))
+    {
+        return false;
+    }
+    let rearranged = format!("{}{}", &compact[4..], &compact[..4]);
+    let mut remainder: u32 = 0;
+    for ch in rearranged.chars() {
+        if let Some(digit) = ch.to_digit(10) {
+            remainder = (remainder * 10 + digit) % 97;
+        } else if ch.is_ascii_uppercase() {
+            let value = ch as u32 - 'A' as u32 + 10;
+            remainder = (remainder * 100 + value) % 97;
+        } else {
+            return false;
+        }
+    }
+    remainder == 1
+}
+
+fn looks_like_email(token: &str) -> bool {
+    let Some((local, domain)) = token.split_once('@') else {
+        return false;
+    };
+    if local.is_empty() || domain.is_empty() || domain.contains('@') {
+        return false;
+    }
+    if local.len() > 64 || domain.len() > 253 {
+        return false;
+    }
+    let local_ok = local
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '%' | '+' | '-'));
+    let Some((_, tld)) = domain.rsplit_once('.') else {
+        return false;
+    };
+    let domain_ok = domain.split('.').all(|label| {
+        !label.is_empty() && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    });
+    local_ok && domain_ok && tld.len() >= 2 && tld.chars().all(|c| c.is_ascii_alphabetic())
+}
+
+fn looks_like_jwt(token: &str) -> bool {
+    let lower = token.to_ascii_lowercase();
+    lower.len() >= 40
+        && lower.starts_with("eyj")
+        && token.matches('.').count() == 2
+        && token.split('.').all(|part| part.len() >= 8)
+        && token
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+}
+
+fn looks_like_long_secret(token: &str) -> bool {
+    token.len() >= 32
+        && token.chars().any(|c| c.is_ascii_digit())
+        && token.chars().any(|c| c.is_ascii_alphabetic())
+        && token
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '+' | '/' | '='))
+}
+
+/// True when a query looks like a credential or personal identifier. Such
+/// queries are never sent to a search provider and never cached locally.
+pub fn looks_sensitive(query: &str) -> bool {
+    let lower = query.to_lowercase();
+    if lower.contains("-----begin")
+        || lower.contains("ssh-rsa ")
+        || lower.contains("ssh-ed25519 ")
+    {
+        return true;
+    }
+    for marker in [
+        "password=",
+        "password:",
+        "passwd=",
+        "passphrase=",
+        "secret=",
+        "token=",
+        "api_key=",
+        "api-key=",
+        "apikey=",
+        "access_token=",
+        "password is ",
+    ] {
+        if let Some(position) = lower.find(marker) {
+            if lower[position + marker.len()..]
+                .chars()
+                .any(|c| !c.is_whitespace())
+            {
+                return true;
+            }
+        }
+    }
+    if looks_like_iban(query) || looks_like_card(query) {
+        return true;
+    }
+    const TOKEN_PREFIXES: &[&str] = &[
+        "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat_", "xoxb-", "xoxp-",
+        "xoxa-", "xoxr-", "sk-", "sk_live_", "sk_test_", "rk_live_", "pk_live_", "akia", "asia",
+        "aiza", "ya29.",
+    ];
+    for raw in query.split_whitespace() {
+        let token = raw.trim_matches(|c: char| {
+            matches!(c, '"' | '\'' | ',' | ';' | '(' | ')' | '[' | ']' | '<' | '>' | ':' | '=')
+        });
+        if token.is_empty() {
+            continue;
+        }
+        let low = token.to_lowercase();
+        if token.len() >= 16 && TOKEN_PREFIXES.iter().any(|prefix| low.starts_with(prefix)) {
+            return true;
+        }
+        if looks_like_email(token)
+            || looks_like_jwt(token)
+            || looks_like_long_secret(token)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Search the web with the configured provider. Never blocks on typing: the
 /// frontend debounces, fresh cached results skip the network entirely, and
 /// outbound requests are serialized with a small minimum interval.
@@ -663,6 +835,15 @@ pub fn search(db: &Database, shared: &WebShared, query: &str) -> WebSearchRespon
         let mut response = response_base(&provider, lang);
         response.status = "ok".into();
         response.message = Some("No web results.".into());
+        return response;
+    }
+    if looks_sensitive(&normalized) {
+        let mut response = response_base(&provider, lang);
+        response.status = "skipped".into();
+        response.message = Some(
+            "This query was not sent to the web because it looks like a password, key or personal data."
+                .into(),
+        );
         return response;
     }
     if !enabled {
@@ -946,6 +1127,37 @@ mod tests {
     }
 
     #[test]
+    fn detects_queries_that_look_like_secrets_or_personal_data() {
+        for query in [
+            "ghp_1234567890abcdefghijklmnop",
+            "sk-proj-abcdefghijklmnop1234",
+            "AIzaSyA1234567890abcdefghijk",
+            "user@example.com",
+            "my email is mario.rossi@example.it",
+            "4111 1111 1111 1111",
+            "IT60 X054 2811 1010 0000 0123 456",
+            "password=hunter2",
+            "password: hunter2",
+            "-----BEGIN PRIVATE KEY-----",
+            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmnopqrstuvwxyz",
+            "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+        ] {
+            assert!(looks_sensitive(query), "should skip: {query}");
+        }
+        for query in [
+            "artificial intelligence",
+            "weather tomorrow",
+            "password manager",
+            "how to create strong passwords",
+            "10 km to miles",
+            "gh tauri",
+            "windows 11 settings",
+        ] {
+            assert!(!looks_sensitive(query), "should allow: {query}");
+        }
+    }
+
+    #[test]
     fn search_returns_status_without_fabricating_results() {
         let db = {
             let tmp = std::env::temp_dir().join(format!("lumen-websearch-test-{}.db", std::process::id()));
@@ -997,6 +1209,27 @@ mod tests {
         assert_eq!(cached.results.len(), 1);
         assert_eq!(cached.results[0].title, "Cached result");
         assert_eq!(cached.provider_label, "Wikipedia");
+
+        // Sensitive-looking queries never hit the network or the cache.
+        let before = {
+            let conn = db.reader();
+            cached_query_count(&conn)
+        };
+        for query in [
+            "user@example.com",
+            "4111 1111 1111 1111",
+            "ghp_1234567890abcdefghijklmnop",
+        ] {
+            let skipped = search(&db, &shared, query);
+            assert_eq!(skipped.status, "skipped");
+            assert!(skipped.results.is_empty());
+            assert!(!skipped.cached);
+        }
+        let after = {
+            let conn = db.reader();
+            cached_query_count(&conn)
+        };
+        assert_eq!(before, after);
 
         drop(db);
         let _ = std::fs::remove_file(&tmp);

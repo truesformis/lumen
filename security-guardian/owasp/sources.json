@@ -1,0 +1,136 @@
+{
+  "retrieved": "2026-12-23",
+  "upstream_repo": "https://github.com/OWASP/CheatSheetSeries",
+  "upstream_commit": "43afc3e61edbd454d7ac72597a95602bd13d16f0",
+  "license": "CC-BY-SA-4.0",
+  "topics": {
+    "Authentication": {
+      "file": "Authentication_Cheat_Sheet.md",
+      "page": "https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html",
+      "upstream": "https://github.com/OWASP/CheatSheetSeries/blob/43afc3e61edbd454d7ac72597a95602bd13d16f0/cheatsheets/Authentication_Cheat_Sheet.md",
+      "sha256": "5a77b43879e1b14dde056298e2c55405fd566f4fd619a14894d3fdc1ac421d72",
+      "bytes": 41373,
+      "digest": "owasp/Authentication.md"
+    },
+    "Authorization": {
+      "file": "Authorization_Cheat_Sheet.md",
+      "page": "https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html",
+      "upstream": "https://github.com/OWASP/CheatSheetSeries/blob/43afc3e61edbd454d7ac72597a95602bd13d16f0/cheatsheets/Authorization_Cheat_Sheet.md",
+      "sha256": "ce410e5cc07f3dc39f40a3d3121408faabbc73e8ebfddc8f35f0d81b7e30175e",
+      "bytes": 30451,
+      "digest": "owasp/Authorization.md"
+    },
+    "Input-Validation": {
+      "file": "Input_Validation_Cheat_Sheet.md",
+      "page": "https://cheatsheetseries.owasp.org/cheatsheets/Input_Validation_Cheat_Sheet.html",
+      "upstream": "https://github.com/OWASP/CheatSheetSeries/blob/43afc3e61edbd454d7ac72597a95602bd13d16f0/cheatsheets/Input_Validation_Cheat_Sheet.md",
+      "sha256": "44d7f1ee743afe4403cde74af4d8ca0c3440eeae624425423e96c1ebe57cd146",
+      "bytes": 12798,
+      "digest": "owasp/Input-Validation.md"
+    },
+    "Injection-Prevention": {
+      "file": "Injection_Prevention_Cheat_Sheet.md",
+      "page": "https://cheatsheetseries.owasp.org/cheatsheets/Injection_Prevention_Cheat_Sheet.html",
+      "upstream": "https://github.com/OWASP/CheatSheetSeries/blob/43afc3e61edbd454d7ac72597a95602bd13d16f0/cheatsheets/Injection_Prevention_Cheat_Sheet.md",
+      "sha256": "c1e78715596c89402f1646ce155914f0b127f9d124c3f10f0e77c890b42efe0d",
+      "bytes": 5969,
+      "digest": "owasp/Injection-Prevention.md"
+    },
+    "Secrets-Management": {
+      "file": "Secrets_Management_Cheat_Sheet.md",
+      "page": "https://cheatsheetseries.owasp.org/cheatsheets/Secrets_Management_Cheat_Sheet.html",
+      "upstream": "https://github.com/OWASP/CheatSheetSeries/blob/43afc3e61edbd454d7ac72597a95602bd13d16f0/cheatsheets/Secrets_Management_Cheat_Sheet.md",
+      "sha256": "37f30e586cb31d061c414ad8213694a6a392659a34b0aeb7168ba0ed714ed072",
+      "bytes": 37308,
+      "digest": "owasp/Secrets-Management.md"
+    },
+    "Cryptographic-Storage": {
+      "file": "Cryptographic_Storage_Cheat_Sheet.md",
+      "page": "https://cheatsheetseries.owasp.org/cheatsheets/Cryptographic_Storage_Cheat_Sheet.html",
+      "upstream": "https://github.com/OWASP/CheatSheetSeries/blob/43afc3e61edbd454d7ac72597a95602bd13d16f0/cheatsheets/Cryptographic_Storage_Cheat_Sheet.md",
+      "sha256": "9bdcb00e6ea9318f6a0cb33b388dab4e5d08ae92b82d16083ddb971546866594",
+      "bytes": 21899,
+      "digest": "owasp/Cryptographic-Storage.md"
+    },
+    "File-Upload": {
+      "file": "File_Upload_Cheat_Sheet.md",
+      "page": "https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html",
+      "upstream": "https://github.com/OWASP/CheatSheetSeries/blob/43afc3e61edbd454d7ac72597a95602bd13d16f0/cheatsheets/File_Upload_Cheat_Sheet.md",
+      "sha256": "04a60259450e210c7a207f3619fcf268d0a8039885481199930a7008d70be1b3",
+      "bytes": 15642,
+      "digest": "owasp/File-Upload.md"
+    },
+    "Path-Traversal-Prevention": {
+      "file": "Path_Traversal_Prevention_Cheat_Sheet.md",
+      "page": "https://cheatsheetseries.owasp.org/cheatsheets/Path_Traversal_Prevention_Cheat_Sheet.html",
+      "upstream": "https://github.com/OWASP/CheatSheetSeries/blob/43afc3e61edbd454d7ac72597a95602bd13d16f0/cheatsheets/Path_Traversal_Prevention_Cheat_Sheet.md",
+      "sha256": "a21ddb414f19267b714a3191083ae2de68c5a4a01390bacf22184953a37a115f",
+      "bytes": 10962,
+      "digest": "owasp/Path-Traversal-Prevention.md"
+    },
+    "XSS-Prevention": {
+      "file": "Cross_Site_Scripting_Prevention_Cheat_Sheet.md",
+      "page": "https://cheatsheetseries.owasp.org/cheatsheets/Cross_Site_Scripting_Prevention_Cheat_Sheet.html",
+      "upstream": "https://github.com/OWASP/CheatSheetSeries/blob/43afc3e61edbd454d7ac72597a95602bd13d16f0/cheatsheets/Cross_Site_Scripting_Prevention_Cheat_Sheet.md",
+      "sha256": "674f064ba5d56c28f7cad85c92db56c0fc6902a395c2aa2a790ecf18b9efa6fa",
+      "bytes": 31826,
+      "digest": "owasp/XSS-Prevention.md"
+    },
+    "REST-Security": {
+      "file": "REST_Security_Cheat_Sheet.md",
+      "page": "https://cheatsheetseries.owasp.org/cheatsheets/REST_Security_Cheat_Sheet.html",
+      "upstream": "https://github.com/OWASP/CheatSheetSeries/blob/43afc3e61edbd454d7ac72597a95602bd13d16f0/cheatsheets/REST_Security_Cheat_Sheet.md",
+      "sha256": "411fe65ae01866eda2b9897a98e0054f28c6938ed71d874976c7dc22a06d9d72",
+      "bytes": 26739,
+      "digest": "owasp/REST-Security.md"
+    },
+    "Session-Management": {
+      "file": "Session_Management_Cheat_Sheet.md",
+      "page": "https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html",
+      "upstream": "https://github.com/OWASP/CheatSheetSeries/blob/43afc3e61edbd454d7ac72597a95602bd13d16f0/cheatsheets/Session_Management_Cheat_Sheet.md",
+      "sha256": "1018bc5674515576c302f9576da3e9e65e0cc8c22ead94853bb05b2b642a1831",
+      "bytes": 58720,
+      "digest": "owasp/Session-Management.md"
+    },
+    "Logging": {
+      "file": "Logging_Cheat_Sheet.md",
+      "page": "https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html",
+      "upstream": "https://github.com/OWASP/CheatSheetSeries/blob/43afc3e61edbd454d7ac72597a95602bd13d16f0/cheatsheets/Logging_Cheat_Sheet.md",
+      "sha256": "7d7624e56d5d53e92360916e0791291e7c74c7da19d03942c7b177fd164d72f7",
+      "bytes": 31295,
+      "digest": "owasp/Logging.md"
+    },
+    "Vulnerable-Dependency-Management": {
+      "file": "Vulnerable_Dependency_Management_Cheat_Sheet.md",
+      "page": "https://cheatsheetseries.owasp.org/cheatsheets/Vulnerable_Dependency_Management_Cheat_Sheet.html",
+      "upstream": "https://github.com/OWASP/CheatSheetSeries/blob/43afc3e61edbd454d7ac72597a95602bd13d16f0/cheatsheets/Vulnerable_Dependency_Management_Cheat_Sheet.md",
+      "sha256": "30a26ae86b5e54f2c8f4116d637280800f46ed72943bf997538ab0d8976b55f2",
+      "bytes": 26424,
+      "digest": "owasp/Vulnerable-Dependency-Management.md"
+    },
+    "Secure-Coding-with-AI": {
+      "file": "Secure_Coding_with_AI_Cheat_Sheet.md",
+      "page": "https://cheatsheetseries.owasp.org/cheatsheets/Secure_Coding_with_AI_Cheat_Sheet.html",
+      "upstream": "https://github.com/OWASP/CheatSheetSeries/blob/43afc3e61edbd454d7ac72597a95602bd13d16f0/cheatsheets/Secure_Coding_with_AI_Cheat_Sheet.md",
+      "sha256": "574a7136df071013fcb284a07cb64e29117f819d7cba9586b642e17830190c96",
+      "bytes": 28129,
+      "digest": "owasp/Secure-Coding-with-AI.md"
+    },
+    "LLM-Prompt-Injection-Prevention": {
+      "file": "LLM_Prompt_Injection_Prevention_Cheat_Sheet.md",
+      "page": "https://cheatsheetseries.owasp.org/cheatsheets/LLM_Prompt_Injection_Prevention_Cheat_Sheet.html",
+      "upstream": "https://github.com/OWASP/CheatSheetSeries/blob/43afc3e61edbd454d7ac72597a95602bd13d16f0/cheatsheets/LLM_Prompt_Injection_Prevention_Cheat_Sheet.md",
+      "sha256": "df5f317a50112d24abca35b7db32c5676d9b192c6cc50d5c238b6095c172010f",
+      "bytes": 38474,
+      "digest": "owasp/LLM-Prompt-Injection-Prevention.md"
+    },
+    "AI-Agent-Security": {
+      "file": "AI_Agent_Security_Cheat_Sheet.md",
+      "page": "https://cheatsheetseries.owasp.org/cheatsheets/AI_Agent_Security_Cheat_Sheet.html",
+      "upstream": "https://github.com/OWASP/CheatSheetSeries/blob/43afc3e61edbd454d7ac72597a95602bd13d16f0/cheatsheets/AI_Agent_Security_Cheat_Sheet.md",
+      "sha256": "9619a3326de23a35369f2a4b037064ddcbe7b4e3673edf3e5671fed4fa29e47a",
+      "bytes": 40584,
+      "digest": "owasp/AI-Agent-Security.md"
+    }
+  }
+}

@@ -1,0 +1,50 @@
+{
+  "schema": "security-guardian-config-v1",
+  "project": "",
+  "policy": {
+    "blockOnCritical": true,
+    "blockOnHigh": true,
+    "blockOnMedium": false,
+    "requireDocumentationForMedium": true,
+    "failOnToolError": false,
+    "allowExpiredExceptions": false
+  },
+  "exclude": [
+    ".git",
+    "node_modules",
+    "dist",
+    "build",
+    "target",
+    "vendor",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".next",
+    ".nuxt",
+    "coverage",
+    "freebuff-sites-build",
+    ".cloud-attachments",
+    ".security-guardian/reports"
+  ],
+  "maxFileBytes": 1048576,
+  "tools": {
+    "gitleaks": true,
+    "semgrep": true,
+    "trivy": true,
+    "osvScanner": true,
+    "npmAuditFallback": true,
+    "zap": true
+  },
+  "dast": {
+    "enabled": false,
+    "targetUrl": ""
+  },
+  "timeoutsSeconds": {
+    "gitleaks": 90,
+    "semgrep": 120,
+    "trivy": 180,
+    "osvScanner": 120,
+    "zap": 180,
+    "npmAudit": 90
+  }
+}

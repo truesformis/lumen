@@ -1375,7 +1375,9 @@ export default function App() {
         ? t("web.off")
         : web.status === "needs_key"
           ? t("web.needsKey")
-          : (web.message ?? t("web.failed"));
+          : web.status === "skipped"
+            ? t("web.skippedSensitive")
+            : (web.message ?? t("web.failed"));
     const showSettings = web.status === "disabled" || web.status === "needs_key";
     return (
       <div className="web-notice" role="status">
